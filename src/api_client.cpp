@@ -3,6 +3,7 @@
 #include "colors.h"
 #include "shared_state.h"
 #include "stations.h"
+#include "sys_log.h"
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
@@ -243,15 +244,24 @@ namespace ApiClient {
              "&fields%%5B%%5D=stationboard/passList",
              station, (unsigned)limit, dtStr);
 
+    char shortUrl[180];
+    snprintf(shortUrl, sizeof(shortUrl),
+             "https://transport.opendata.ch/v1/stationboard?station=%s&limit=%u&datetime=%s",
+             station, (unsigned)limit, dtStr);
+
     http.useHTTP10(true);
     if (!http.begin(secureClient, url)) {
-      Serial.printf("[API] %s: http.begin FAIL\n", stationApiName);
+      uint16_t dt = (uint16_t)(millis() - tStart);
+      SysLog::setLastApiCall(stationApiName, shortUrl, -1, dt, 0, false);
+      SysLog::logf(SysLog::Level::ERR, "API %s: http.begin FAIL (%ums)", stationApiName, (unsigned)dt);
       return false;
     }
 
     int code = http.GET();
     if (code != HTTP_CODE_OK) {
-      Serial.printf("[API] %s: HTTP %d (%lums)\n", stationApiName, code, (unsigned long)(millis() - tStart));
+      uint16_t dt = (uint16_t)(millis() - tStart);
+      SysLog::setLastApiCall(stationApiName, shortUrl, code, dt, 0, false);
+      SysLog::logf(SysLog::Level::ERR, "API %s: HTTP %d (%ums)", stationApiName, code, (unsigned)dt);
       http.end();
       return false;
     }
@@ -263,9 +273,10 @@ namespace ApiClient {
                                                DeserializationOption::Filter(filter));
     http.end();
     if (err) {
-      Serial.printf("[API] %s: JSON err=%s heap=%u (%lums)\n",
-                    stationApiName, err.c_str(), (unsigned)ESP.getFreeHeap(),
-                    (unsigned long)(millis() - tStart));
+      uint16_t dt = (uint16_t)(millis() - tStart);
+      SysLog::setLastApiCall(stationApiName, shortUrl, code, dt, 0, false);
+      SysLog::logf(SysLog::Level::ERR, "API %s: JSON %s heap=%u (%ums)",
+                   stationApiName, err.c_str(), (unsigned)ESP.getFreeHeap(), (unsigned)dt);
       return false;
     }
 
@@ -378,9 +389,11 @@ namespace ApiClient {
     }
 
     *outCount = n;
-    Serial.printf("[API] %s: OK trips=%u heap=%u (%lums)\n",
-                  stationApiName, (unsigned)n, (unsigned)ESP.getFreeHeap(),
-                  (unsigned long)(millis() - tStart));
+    uint16_t dt = (uint16_t)(millis() - tStart);
+    SysLog::setLastApiCall(stationApiName, shortUrl, code, dt, n, true);
+    SysLog::logf(SysLog::Level::API, "%s -> HTTP %d, %u courses (%ums, heap %uKo)",
+                 stationApiName, code, (unsigned)n, (unsigned)dt,
+                 (unsigned)(ESP.getFreeHeap() / 1024));
     return true;
   }
 }

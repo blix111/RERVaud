@@ -62,6 +62,9 @@ extern std::atomic<uint8_t> g_currentMode;
 extern std::atomic<uint8_t> g_liveFilterIdx; // filtre actif en mode LIVE (0=TOUS, 1=ALLR, 2=ALRE, 3=ALLS, 4..17=R1..S52)
 extern std::atomic<int8_t> g_forcePollGare; // -1 = normal, >=0 = forcer poll immédiat de cette gare, 99 = tout re-poller
 extern std::atomic<bool> g_studioLedOverride; // true = le Studio Web/USB contrôle directement les LEDs
+extern std::atomic<int8_t> g_requestedMode;     // -1 = aucun, sinon (uint8_t)Mode demandé depuis le Web
+extern std::atomic<int16_t> g_pendingLedBright; // -1 = aucun, 0..100 = appliquer & sauvegarder sur Core 1
+extern std::atomic<int8_t> g_pendingDispBright; // -1 = aucun, 0..15 = appliquer & sauvegarder sur Core 1
 
 namespace SharedState {
   void begin();

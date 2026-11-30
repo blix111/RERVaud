@@ -95,6 +95,19 @@ void taskCore1Ui(void* param) {
       }
     }
 
+    // --- Application thread-safe des réglages luminosité demandés depuis le Web ---
+    int16_t reqLedB = g_pendingLedBright.exchange(-1);
+    if (reqLedB >= 0 && reqLedB <= 100) {
+      LedDriver::setBrightnessPercent((uint8_t)reqLedB);
+      LedDriver::saveBrightness();
+      LedDriver::showAll();
+    }
+    int8_t reqDispB = g_pendingDispBright.exchange(-1);
+    if (reqDispB >= 0 && reqDispB <= 15) {
+      DisplayDriver::setBrightness((uint8_t)reqDispB);
+      DisplayDriver::saveBrightness();
+    }
+
     ModeManager::tick();
 
     // --- Détection changement de mode ---
@@ -111,7 +124,7 @@ void taskCore1Ui(void* param) {
           if (prevMode != Mode::BRIGHTNESS) {
             ModeExplore::begin();
           } else {
-            ModeExplore::render();
+            ModeExplore::refreshDisplay();
           }
           break;
         case Mode::LIVE:

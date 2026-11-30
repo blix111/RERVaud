@@ -1,5 +1,6 @@
 #include "button_input.h"
 #include "config.h"
+#include <driver/gpio.h>
 
 namespace {
   const uint32_t LONG_PRESS_MS = 600;
@@ -33,8 +34,8 @@ namespace {
   int16_t navHeldEncoderDelta = 0;
 
   void IRAM_ATTR encoderIsr() {
-    uint8_t curState = ((uint8_t)(digitalRead(PIN_ENCODER_A) ? 1 : 0) << 1) |
-                       (uint8_t)(digitalRead(PIN_ENCODER_B) ? 1 : 0);
+    uint8_t curState = ((uint8_t)(gpio_get_level((gpio_num_t)PIN_ENCODER_A) ? 1 : 0) << 1) |
+                       (uint8_t)(gpio_get_level((gpio_num_t)PIN_ENCODER_B) ? 1 : 0);
     portENTER_CRITICAL_ISR(&encMux);
     if (curState != isrEncState) {
       isrQuarterSteps += ENC_TRANSITION_TABLE[(isrEncState << 2) | curState];

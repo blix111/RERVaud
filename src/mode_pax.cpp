@@ -2,12 +2,14 @@
 #include "led_driver.h"
 #include "display_driver.h"
 #include "stations.h"
+#include <atomic>
 
 namespace {
   int8_t selectedGareIdx = -1; // -1 = vue globale "PAX "
   uint32_t lastSelectedTime = 0;
   uint32_t lastBlinkTime = 0;
   bool blinkState = false;
+  std::atomic<int8_t> g_webReqGare{-2};
 
   void paintPax(bool blinkOn) {
     LedDriver::clearAll();
@@ -49,6 +51,7 @@ namespace {
 namespace ModePax {
   void begin() {
     selectedGareIdx = -1;
+    g_webReqGare.store(-2);
     lastSelectedTime = 0;
     lastBlinkTime = millis();
     blinkState = true;
@@ -59,8 +62,22 @@ namespace ModePax {
   void render() {
     uint32_t now = millis();
 
+    int8_t req = g_webReqGare.exchange(-2);
+    if (req != -2) {
+      if (req < 0) {
+        selectedGareIdx = -1;
+        DisplayDriver::showScrolling("INFLUENCE", 220);
+        paintPax(true);
+      } else if (req < (int8_t)NB_GARES && GARES[req].pivotAPI) {
+        selectedGareIdx = req;
+        lastSelectedTime = now + 14000;
+        DisplayDriver::showScrolling(GARES[selectedGareIdx].nomAPI, 220);
+        paintPax(true);
+      }
+    }
+
     // Retour automatique au défilement "INFLUENCE" après 6s sans toucher l'encodeur
-    if (selectedGareIdx >= 0 && (now - lastSelectedTime > 6000)) {
+    if (selectedGareIdx >= 0 && (int32_t)(now - lastSelectedTime) > 6000) {
       selectedGareIdx = -1;
       DisplayDriver::showScrolling("INFLUENCE", 220);
       paintPax(true);
@@ -89,4 +106,7 @@ namespace ModePax {
     DisplayDriver::showScrolling(GARES[selectedGareIdx].nomAPI, 220);
     paintPax(true);
   }
+
+  int8_t getSelectedGare() { return selectedGareIdx; }
+  void requestSelectGare(int8_t gareIdx) { g_webReqGare.store(gareIdx); }
 }

@@ -10,6 +10,7 @@
 #include <string.h>
 #include <strings.h>
 #include <ctype.h>
+#include <atomic>
 
 namespace {
   // --- Trains actifs positionnés en temps réel sur leur LED correspondante ---
@@ -26,10 +27,19 @@ namespace {
   ActiveTrainLed g_trainLeds[MAX_ACTIVE_TRAIN_LEDS];
   uint8_t g_nbTrainLeds = 0;
 
-  // Sélection d'un train via l'encodeur (-1 = aucune sélection, vue globale)
+  // Snapshot thread-safe pour l'interface Web (Core 0)
+  portMUX_TYPE g_liveMux = portMUX_INITIALIZER_UNLOCKED;
+  ModeLive::LiveTrainInfo g_webSnap[MAX_ACTIVE_TRAIN_LEDS];
+  uint8_t g_webSnapCount = 0;
+
+  // Sélection d'un train via l'encodeur ou le Web (-1 = aucune sélection, vue globale)
   int8_t g_selectedTrainIdx = -1;
   uint32_t g_lastEncoderMs = 0;
   constexpr uint32_t SELECTION_TIMEOUT_MS = 10000;
+
+  std::atomic<int8_t> g_webReqTrain{-2};  // -2 = aucun, -1 = vue globale, >=0 = train idx
+  std::atomic<int8_t> g_webReqFilter{-1}; // -1 = aucun, 0..17 = g_filterIdx
+  std::atomic<bool>   g_webReqSync{false};
 
   // Copie locale thread-safe des courses réelles (passList)
   LiveTrip g_localTrips[MAX_LIVE_TRIPS];
@@ -325,6 +335,18 @@ namespace {
     if (g_selectedTrainIdx >= (int8_t)g_nbTrainLeds) {
       g_selectedTrainIdx = (g_nbTrainLeds > 0) ? (int8_t)(g_nbTrainLeds - 1) : -1;
     }
+
+    portENTER_CRITICAL(&g_liveMux);
+    g_webSnapCount = g_nbTrainLeds;
+    for (uint8_t i = 0; i < g_nbTrainLeds; i++) {
+      g_webSnap[i].ligne     = g_trainLeds[i].ligne;
+      g_webSnap[i].gareAmont = g_trainLeds[i].gareAmont;
+      g_webSnap[i].gareAval  = g_trainLeds[i].gareAval;
+      g_webSnap[i].delayMin  = g_trainLeds[i].delayMin;
+      g_webSnap[i].cancelled = g_trainLeds[i].cancelled;
+      strlcpy(g_webSnap[i].destination, g_trainLeds[i].destination, sizeof(g_webSnap[i].destination));
+    }
+    portEXIT_CRITICAL(&g_liveMux);
   }
 
   void refreshData() {
@@ -465,8 +487,41 @@ namespace ModeLive {
       refreshData();
     }
 
+    // Demandes thread-safe depuis l'interface Web (appliquées sur Core 1)
+    if (g_webReqSync.exchange(false)) {
+      handleEncoderButton();
+    }
+    int8_t reqF = g_webReqFilter.exchange(-1);
+    if (reqF >= 0 && reqF < (int8_t)NB_FILTER_MODES) {
+      g_filterIdx = (uint8_t)reqF;
+      g_liveFilterIdx.store(g_filterIdx);
+      g_selectedTrainIdx = -1;
+      bannerActive = false;
+      g_filterBannerActive = true;
+      g_filterBannerUntil = now + FILTER_BANNER_DURATION_MS;
+      DisplayDriver::showText(filterLabel(g_filterIdx));
+      uint32_t tNow = NtpTime::isSynced() ? (uint32_t)NtpTime::now() : 0;
+      computeTrainPositions(tNow);
+      paintRealtimeTrains(now);
+    }
+    int8_t reqT = g_webReqTrain.exchange(-2);
+    if (reqT != -2) {
+      bannerActive = false;
+      g_filterBannerActive = false;
+      if (reqT < 0) {
+        g_selectedTrainIdx = -1;
+        lastClockMin = 0xFFFFFFFF;
+        if (NtpTime::isSynced()) showClock();
+      } else if (reqT < (int8_t)g_nbTrainLeds) {
+        g_selectedTrainIdx = reqT;
+        g_lastEncoderMs = now + 15000; // reste sélectionné ~25s depuis le Web
+        showSelectedTrainBanner();
+      }
+      paintRealtimeTrains(now);
+    }
+
     // Désélection automatique après 10s sans tourner l'encodeur -> retour à l'heure
-    if (g_selectedTrainIdx >= 0 && (now - g_lastEncoderMs >= SELECTION_TIMEOUT_MS)) {
+    if (g_selectedTrainIdx >= 0 && (int32_t)(now - g_lastEncoderMs) >= (int32_t)SELECTION_TIMEOUT_MS) {
       g_selectedTrainIdx = -1;
       lastClockMin = 0xFFFFFFFF;
       if (NtpTime::isSynced()) {
@@ -569,5 +624,29 @@ namespace ModeLive {
 
     refreshData();
     paintRealtimeTrains(millis());
+  }
+
+  uint8_t getActiveTrains(LiveTrainInfo out[], uint8_t maxOut,
+                          int8_t* outSelectedIdx, uint8_t* outFilterIdx) {
+    uint8_t cnt = 0;
+    portENTER_CRITICAL(&g_liveMux);
+    cnt = (g_webSnapCount < maxOut) ? g_webSnapCount : maxOut;
+    for (uint8_t i = 0; i < cnt; i++) out[i] = g_webSnap[i];
+    portEXIT_CRITICAL(&g_liveMux);
+    if (outSelectedIdx) *outSelectedIdx = g_selectedTrainIdx;
+    if (outFilterIdx)   *outFilterIdx   = g_filterIdx;
+    return cnt;
+  }
+
+  void requestSelectTrain(int8_t idx) {
+    g_webReqTrain.store(idx);
+  }
+
+  void requestSetFilterIdx(uint8_t idx) {
+    if (idx < NB_FILTER_MODES) g_webReqFilter.store((int8_t)idx);
+  }
+
+  void requestSync() {
+    g_webReqSync.store(true);
   }
 }

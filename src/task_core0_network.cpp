@@ -4,6 +4,7 @@
 #include "shared_state.h"
 #include "api_client.h"
 #include "stations.h"
+#include "sys_log.h"
 #include <string.h>
 #include <strings.h>
 
@@ -168,38 +169,61 @@ void taskCore0Network(void* param) {
   uint32_t lastPoll = 0;
   uint8_t failStreak = 0;
   bool initialSweepDone = false;
+  bool ntpLogged = false;
 
   for (;;) {
     WifiManager::loop();
     if (WifiManager::isConnected() && !NtpTime::isSynced()) {
       NtpTime::begin();
+    } else if (!ntpLogged && NtpTime::isSynced()) {
+      ntpLogged = true;
+      char hm[6];
+      NtpTime::formatHM(hm);
+      SysLog::logf(SysLog::Level::OK, "NTP synchronise (%s)", hm);
     }
 
-    // Si le filtre LIVE a changé ou qu'un re-poll forcé a été demandé (clic encodeur),
+    // Si le filtre LIVE a changé ou qu'un re-poll forcé a été demandé (clic encodeur ou Web),
     // relancer immédiatement un balayage rapide sur les gares ciblées du filtre actif.
     uint8_t curFilter = g_liveFilterIdx.load();
     int8_t forceReq = g_forcePollGare.exchange(-1);
+    bool hasForcedSingle = false;
+    uint8_t forcedGareIdx = 0;
+
     if (curFilter != lastFilterIdx || forceReq == 99) {
       lastFilterIdx = curFilter;
       pollListLen = getPollStationsForFilter(curFilter, pollList, NB_GARES_PIVOT);
       pollIdx = 0;
       initialSweepDone = false;
       lastPoll = 0; // déclenche le premier poll immédiatement
+      if (forceReq == 99) {
+        SysLog::logf(SysLog::Level::INFO, "Re-poll complet demande (filtre %u)", (unsigned)curFilter);
+      }
+    } else if (forceReq >= 0 && forceReq < (int8_t)NB_GARES && GARES[forceReq].pivotAPI) {
+      hasForcedSingle = true;
+      forcedGareIdx = (uint8_t)forceReq;
     }
 
     uint32_t fastMs = g_settings.pollFastMs ? g_settings.pollFastMs : 20;
     uint32_t normMs = g_settings.pollNormalMs ? g_settings.pollNormalMs : 150;
     uint32_t interval = initialSweepDone ? normMs : fastMs;
+    if (WifiManager::isWebActive() && !hasForcedSingle && interval < 600) {
+      interval = 600;
+    }
 
-    if (WifiManager::isConnected() && NtpTime::isSynced() &&
-        pollListLen > 0 && millis() - lastPoll >= interval) {
+    bool readyForPoll = WifiManager::isConnected() && NtpTime::isSynced() &&
+                        (hasForcedSingle || (pollListLen > 0 && millis() - lastPoll >= interval));
+
+    if (readyForPoll) {
       lastPoll = millis();
 
-      if (pollIdx >= pollListLen) {
-        pollIdx = 0;
-        initialSweepDone = true;
+      uint8_t gareIdx = forcedGareIdx;
+      if (!hasForcedSingle) {
+        if (pollIdx >= pollListLen) {
+          pollIdx = 0;
+          initialSweepDone = true;
+        }
+        gareIdx = pollList[pollIdx++];
       }
-      uint8_t gareIdx = pollList[pollIdx++];
       if (gareIdx >= NB_GARES || !GARES[gareIdx].pivotAPI) continue;
 
       uint8_t cnt = 0;

@@ -2,11 +2,25 @@
 #include "shared_state.h"
 #include "led_driver.h"
 #include "display_driver.h"
+#include "sys_log.h"
 
 namespace {
   uint8_t brightPage = 0; // 0 = LEDs, 1 = afficheur 14 segments
   Mode currentMode = Mode::LIVE;
   Mode modeBeforeBrightness = Mode::LIVE;
+
+  const char* modeName(Mode m) {
+    switch (m) {
+      case Mode::LIVE:        return "LIVE";
+      case Mode::LIVE_TRAINS: return "LIVE_TRAINS";
+      case Mode::EXPLORE:     return "MODE LIGNE";
+      case Mode::PAX:         return "PAX";
+      case Mode::PMR:         return "PMR";
+      case Mode::CAL:         return "CAL";
+      case Mode::BRIGHTNESS:  return "LUMINOSITE";
+      default:                return "?";
+    }
+  }
 
   Mode nextInCycle(Mode m) {
     switch (m) {
@@ -48,6 +62,7 @@ namespace ModeManager {
         currentMode = Mode::LIVE;
       }
       g_currentMode.store((uint8_t)currentMode);
+      SysLog::logf(SysLog::Level::INFO, "Mode -> %s", modeName(currentMode));
       return;
     }
 
@@ -84,6 +99,7 @@ namespace ModeManager {
     if (ev.button == ButtonId::NAV2 && ev.type == ButtonEventType::SHORT_PRESS) {
       currentMode = nextInCycle(currentMode);
       g_currentMode.store((uint8_t)currentMode);
+      SysLog::logf(SysLog::Level::INFO, "Mode -> %s", modeName(currentMode));
     }
     // ButtonId::ENCODER : délégué au mode actif (ex. arbre de navigation EXPLORE)
   }
@@ -92,5 +108,15 @@ namespace ModeManager {
     (void)delta;
   }
 
-  void tick() {}
+  void tick() {
+    int8_t req = g_requestedMode.exchange(-1);
+    if (req >= 0 && req <= (int8_t)Mode::EXPLORE) {
+      Mode m = (Mode)req;
+      if (m != currentMode) {
+        currentMode = m;
+        g_currentMode.store((uint8_t)currentMode);
+        SysLog::logf(SysLog::Level::INFO, "Mode (Web) -> %s", modeName(currentMode));
+      }
+    }
+  }
 }

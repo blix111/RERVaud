@@ -9,6 +9,9 @@ std::atomic<uint8_t> g_currentMode{0};
 std::atomic<uint8_t> g_liveFilterIdx{0};
 std::atomic<int8_t> g_forcePollGare{-1};
 std::atomic<bool> g_studioLedOverride{false};
+std::atomic<int8_t> g_requestedMode{-1};
+std::atomic<int16_t> g_pendingLedBright{-1};
+std::atomic<int8_t> g_pendingDispBright{-1};
 
 namespace {
   void setDefaultSettings() {

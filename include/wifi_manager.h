@@ -4,9 +4,11 @@
 namespace WifiManager {
   enum class State { IDLE, SCANNING, CONNECTING, CONNECTED, PORTAL_ACTIVE, FAILED };
 
-  void begin();          // Phase 2 : charge SSID/pass depuis Preferences, tente connexion (timeout 15s)
+  void begin();          // Démarre AP permanent + serveur Web + connexion STA si SSID sauvegardé
   bool isConnected();
+  bool isWebActive();    // true si le portail Web a reçu une requête récemment
   State state();
-  void loop();           // Phase 2 : portail captif TrainBoard-Setup + reconnexion si nécessaire
+  void loop();           // Gère connexion/reconnexion STA (appelé depuis taskCore0Network)
+  void handleWeb();      // Sert DNS + WebServer sans être bloqué par les requêtes HTTPS
   void saveCredentials(const char* ssid, const char* pass);
 }
