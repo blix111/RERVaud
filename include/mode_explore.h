@@ -33,8 +33,10 @@ namespace ModeExplore {
 
   // Encodeur : rotation = navigue parmi les lignes + mode CARROUSEL ("AUTO") ou les gares ;
   // clic court = entrer dans les gares (ou régler l'intervalle du carrousel en mode AUTO) ;
-  // clic long = activer/désactiver le serpentin (ou retour depuis gare/timer) ;
-  // maintien Nav2 + rotation = activer/régler la vitesse du serpentin (OFF / 15..300 ms).
+  // maintien Nav2 + rotation = ouvre les réglages du Mode Ligne (vitesse -> boucle -> durée carrousel) ;
+  // dans les réglages : rotation = ajuste, clic court Nav2 ou Encodeur = OK / réglage suivant.
+  bool isInSettingsMenu();
+  void handleSettingsOk();
   void handleEncoderDelta(int delta);
   void handleSerpentinDelta(int delta);
   void handleEncoderButton(ButtonEventType type);

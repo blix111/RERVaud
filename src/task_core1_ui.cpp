@@ -39,6 +39,13 @@ void taskCore1Ui(void* param) {
         g_studioLedOverride.store(false);
         lastMode = (Mode)0xFF; // force le rafraîchissement du mode normal dès qu'on touche un bouton
       }
+      // Dans le sous-menu Settings du Mode Ligne, clic court Nav2 ou Encodeur = OK / réglage suivant
+      if (ModeManager::current() == Mode::EXPLORE && ModeExplore::isInSettingsMenu() &&
+          ev.type == ButtonEventType::SHORT_PRESS &&
+          (ev.button == ButtonId::NAV2 || ev.button == ButtonId::ENCODER)) {
+        ModeExplore::handleSettingsOk();
+        continue;
+      }
       ModeManager::handleButtonEvent(ev);
       // Déléguer les événements de l'encodeur au mode actif
       if (ev.button == ButtonId::ENCODER) {

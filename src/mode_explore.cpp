@@ -30,11 +30,14 @@ namespace {
 // ---------------------------------------------------------------------------
 // Niveau de navigation
 // ---------------------------------------------------------------------------
-enum class NavLevel : uint8_t { LIGNE, GARE, CAROUSEL, CAROUSEL_TIMER };
+enum class NavLevel : uint8_t { LIGNE, GARE, CAROUSEL, CAROUSEL_TIMER, SETTINGS };
 
-NavLevel  g_level        = NavLevel::LIGNE;
-uint8_t   g_ligneIdx     = 0;   // index dans LigneId (0..COUNT-1)
-uint8_t   g_gareListIdx  = 0;   // index dans g_garesOfLigne[]
+NavLevel  g_level               = NavLevel::LIGNE;
+NavLevel  g_levelBeforeSettings = NavLevel::LIGNE;
+uint8_t   g_settingsPage        = 0;   // 0 = vitesse serpentin, 1 = boucle (L ON/LOFF), 2 = durée carrousel
+uint32_t  g_settingsLastActMs   = 0;
+uint8_t   g_ligneIdx            = 0;   // index dans LigneId (0..COUNT-1)
+uint8_t   g_gareListIdx         = 0;   // index dans g_garesOfLigne[]
 
 // Suivi de la dernière sélection affichée — évite de rappeler showScrolling/showText
 // à chaque frame (ce qui remettrait le scroll à 0 toutes les 20 ms).
@@ -391,8 +394,10 @@ void paintLigne(LigneId id, int gareHighlightIdx, bool blinkOn, uint32_t nowMs) 
         if (g_traceLigne != (uint8_t)id) {
             startSerpentin(id, nowMs);
         }
-        // En mode boucle (vue ligne manuelle), relance le serpentin après une courte pause ligne complète
-        if (g_traceFinished && g_serpLoop && g_level == NavLevel::LIGNE && g_traceCount > 0 &&
+        // En mode boucle (vue ligne manuelle ou aperçu dans Settings), relance le serpentin après courte pause
+        bool loopContext = (g_level == NavLevel::LIGNE) ||
+                           (g_level == NavLevel::SETTINGS && g_levelBeforeSettings != NavLevel::CAROUSEL);
+        if (g_traceFinished && g_serpLoop && loopContext && g_traceCount > 0 &&
             (nowMs - g_traceFinishedMs >= SERP_LOOP_HOLD_MS)) {
             startSerpentin(id, nowMs);
         }
@@ -673,11 +678,18 @@ void doRender() {
         invalidateDisplayCache();
     }
 
-    // Validation automatique du réglage de durée après 6s d'inactivité
+    // Validation automatique du réglage de durée ou du menu Settings après 6s d'inactivité
     if (g_level == NavLevel::CAROUSEL_TIMER &&
         (now - g_timerEditLastActivityMs >= TIMER_EDIT_TIMEOUT_MS)) {
         saveCarouselInterval();
         g_level = NavLevel::CAROUSEL;
+        g_carouselIntroActive = false;
+        invalidateDisplayCache();
+    } else if (g_level == NavLevel::SETTINGS &&
+               (now - g_settingsLastActMs >= TIMER_EDIT_TIMEOUT_MS)) {
+        saveSerpentinPrefs();
+        saveCarouselInterval();
+        g_level = g_levelBeforeSettings;
         g_carouselIntroActive = false;
         invalidateDisplayCache();
     }
@@ -737,7 +749,7 @@ void doRender() {
 
         paintLigne(id, -1, true, now);
 
-    } else { // NavLevel::CAROUSEL_TIMER
+    } else if (g_level == NavLevel::CAROUSEL_TIMER) {
         // Le carrousel continue en arrière-plan pour visualiser directement la nouvelle vitesse
         updateCarouselTick(now);
         LigneId id = (LigneId)g_carouselLigneIdx;
@@ -752,6 +764,15 @@ void doRender() {
             g_lastDisplayedTimerSec = g_carouselIntervalSec;
         }
 
+        paintLigne(id, -1, true, now);
+
+    } else { // NavLevel::SETTINGS (Page 0: Vitesse serpentin, Page 1: Boucle, Page 2: Durée carrousel)
+        if (g_levelBeforeSettings == NavLevel::CAROUSEL) {
+            updateCarouselTick(now);
+        }
+        LigneId id = (g_levelBeforeSettings == NavLevel::CAROUSEL)
+                     ? (LigneId)g_carouselLigneIdx
+                     : (LigneId)g_ligneIdx;
         paintLigne(id, -1, true, now);
     }
 
@@ -825,7 +846,7 @@ uint16_t getSerpentinSpeedMs() {
 }
 
 void getWebState(WebState& out) {
-    NavLevel lvl = g_level;
+    NavLevel lvl = (g_level == NavLevel::SETTINGS) ? g_levelBeforeSettings : g_level;
     out.isCarousel       = (lvl == NavLevel::CAROUSEL || lvl == NavLevel::CAROUSEL_TIMER);
     out.activeLigneIdx   = out.isCarousel ? g_carouselLigneIdx : g_ligneIdx;
     if (lvl == NavLevel::GARE && g_nbGaresOfLigne > 0 && g_gareListIdx < g_nbGaresOfLigne) {
@@ -866,49 +887,136 @@ void requestSetSerpentin(int8_t enabled, int16_t speedMs, bool replay, int8_t lo
     if (replay)       g_webReqSerpReplay.store(true);
 }
 
+bool isInSettingsMenu() {
+    return (g_level == NavLevel::SETTINGS);
+}
+
+static void displaySettingsPage() {
+    char buf[8];
+    if (g_settingsPage == 0) {
+        if (!g_serpEnabled) snprintf(buf, sizeof(buf), "SOFF");
+        else if (g_serpSpeedMs < 100) snprintf(buf, sizeof(buf), "S %2u", (unsigned)g_serpSpeedMs);
+        else snprintf(buf, sizeof(buf), "S%3u", (unsigned)g_serpSpeedMs);
+    } else if (g_settingsPage == 1) {
+        snprintf(buf, sizeof(buf), g_serpLoop ? "L ON" : "LOFF");
+    } else {
+        snprintf(buf, sizeof(buf), "T%2uS", (unsigned)g_carouselIntervalSec);
+    }
+    DisplayDriver::showText(buf);
+}
+
+static void adjustCurrentSettingsPage(int delta) {
+    if (delta == 0) return;
+    if (!g_serpLoaded) loadExplorePrefs();
+    uint32_t now = millis();
+    g_settingsLastActMs = now;
+
+    uint8_t activeL = (g_levelBeforeSettings == NavLevel::CAROUSEL)
+                      ? g_carouselLigneIdx : g_ligneIdx;
+
+    if (g_settingsPage == 0) {
+        // Page 0 : Vitesse serpentin (SOFF, S 15 .. S300 ms/LED)
+        static const uint16_t PRESETS[] = { 0, 15, 25, 35, 45, 60, 80, 100, 130, 160, 200, 250, 300 };
+        constexpr int NB_P = sizeof(PRESETS) / sizeof(PRESETS[0]);
+
+        int curIdx = 0;
+        if (g_serpEnabled) {
+            curIdx = 1;
+            uint16_t bestDiff = 0xFFFF;
+            for (int i = 1; i < NB_P; i++) {
+                uint16_t d = (PRESETS[i] > g_serpSpeedMs) ? (PRESETS[i] - g_serpSpeedMs) : (g_serpSpeedMs - PRESETS[i]);
+                if (d < bestDiff) { bestDiff = d; curIdx = i; }
+            }
+        }
+        int next = curIdx + delta;
+        if (next < 0) next = 0;
+        if (next >= NB_P) next = NB_P - 1;
+
+        if (next == 0) {
+            g_serpEnabled = false;
+        } else {
+            g_serpEnabled = true;
+            g_serpSpeedMs = PRESETS[next];
+        }
+        saveSerpentinPrefs();
+
+        if (g_serpEnabled) {
+            startSerpentin((LigneId)activeL, now);
+        } else {
+            g_traceFinished   = true;
+            g_forceLedRepaint = true;
+        }
+    } else if (g_settingsPage == 1) {
+        // Page 1 : Serpentin en boucle (LOFF / L ON)
+        g_serpLoop = (delta > 0) ? true : false;
+        if (g_serpLoop && !g_serpEnabled) {
+            g_serpEnabled = true;
+        }
+        saveSerpentinPrefs();
+        if (g_serpEnabled) {
+            startSerpentin((LigneId)activeL, now);
+        } else {
+            g_traceFinished   = true;
+            g_forceLedRepaint = true;
+        }
+    } else {
+        // Page 2 : Durée d'alternance Carrousel (T 1S .. T60S)
+        int steps = (delta > 0) ? delta : -delta;
+        int dir   = (delta > 0) ? 1 : -1;
+        uint8_t val = g_carouselIntervalSec;
+        for (int i = 0; i < steps; i++) {
+            if (dir > 0) {
+                if (val < 15) val++;
+                else if (val < MAX_CAROUSEL_SEC) {
+                    uint8_t nextVal = (uint8_t)(((val / 5) + 1) * 5);
+                    val = (nextVal > MAX_CAROUSEL_SEC) ? MAX_CAROUSEL_SEC : nextVal;
+                }
+            } else {
+                if (val > 15) {
+                    uint8_t nextVal = (uint8_t)(((val - 1) / 5) * 5);
+                    val = (nextVal < 15) ? 15 : nextVal;
+                } else if (val > MIN_CAROUSEL_SEC) val--;
+            }
+        }
+        g_carouselIntervalSec = val;
+        saveCarouselInterval();
+    }
+
+    displaySettingsPage();
+}
+
+void handleSettingsOk() {
+    if (g_level != NavLevel::SETTINGS) return;
+    g_settingsLastActMs = millis();
+    if (g_settingsPage < 2) {
+        g_settingsPage++;
+        displaySettingsPage();
+    } else {
+        saveSerpentinPrefs();
+        saveCarouselInterval();
+        g_level               = g_levelBeforeSettings;
+        g_carouselIntroActive = false;
+        invalidateDisplayCache();
+    }
+}
+
 void handleSerpentinDelta(int delta) {
     if (delta == 0) return;
     if (!g_serpLoaded) loadExplorePrefs();
 
-    // Paliers : 0 = OFF, puis 15..300 ms par LED
-    static const uint16_t PRESETS[] = { 0, 15, 25, 35, 45, 60, 80, 100, 130, 160, 200, 250, 300 };
-    constexpr int NB_P = sizeof(PRESETS) / sizeof(PRESETS[0]);
-
-    int curIdx = 0;
-    if (g_serpEnabled) {
-        curIdx = 1;
-        uint16_t bestDiff = 0xFFFF;
-        for (int i = 1; i < NB_P; i++) {
-            uint16_t d = (PRESETS[i] > g_serpSpeedMs) ? (PRESETS[i] - g_serpSpeedMs) : (g_serpSpeedMs - PRESETS[i]);
-            if (d < bestDiff) { bestDiff = d; curIdx = i; }
-        }
-    }
-
-    int next = curIdx + delta;
-    if (next < 0) next = 0;
-    if (next >= NB_P) next = NB_P - 1;
-
-    if (next == 0) {
-        g_serpEnabled = false;
-    } else {
-        g_serpEnabled = true;
-        g_serpSpeedMs = PRESETS[next];
-    }
-    saveSerpentinPrefs();
-
-    uint32_t now = millis();
     g_introBannerActive = false;
-    showSerpentinBanner(now);
+    g_serpBannerActive  = false;
 
-    uint8_t activeL = (g_level == NavLevel::CAROUSEL || g_level == NavLevel::CAROUSEL_TIMER)
-                      ? g_carouselLigneIdx : g_ligneIdx;
-    if (g_serpEnabled) {
-        if (g_level == NavLevel::GARE) g_level = NavLevel::LIGNE;
-        startSerpentin((LigneId)activeL, now);
-    } else {
-        g_traceFinished   = true;
-        g_forceLedRepaint = true;
+    // Maintien Nav2 + rotation : ouvre le menu Settings du Mode Ligne (Page 0) si pas déjà ouvert
+    if (g_level != NavLevel::SETTINGS) {
+        g_levelBeforeSettings = (g_level == NavLevel::CAROUSEL || g_level == NavLevel::CAROUSEL_TIMER)
+                                ? NavLevel::CAROUSEL : NavLevel::LIGNE;
+        g_level               = NavLevel::SETTINGS;
+        g_settingsPage        = 0;
+        g_carouselIntroActive = false;
+        invalidateDisplayCache();
     }
+    adjustCurrentSettingsPage(delta);
 }
 
 void handleEncoderDelta(int delta) {
@@ -919,6 +1027,11 @@ void handleEncoderDelta(int delta) {
     if (g_serpBannerActive) {
         g_serpBannerActive = false;
         invalidateDisplayCache();
+    }
+
+    if (g_level == NavLevel::SETTINGS) {
+        adjustCurrentSettingsPage(delta);
+        return;
     }
 
     if (g_level == NavLevel::LIGNE) {
@@ -988,7 +1101,9 @@ void handleEncoderButton(ButtonEventType type) {
 
     if (type == ButtonEventType::SHORT_PRESS) {
         g_serpBannerActive = false;
-        if (g_level == NavLevel::LIGNE) {
+        if (g_level == NavLevel::SETTINGS) {
+            handleSettingsOk();
+        } else if (g_level == NavLevel::LIGNE) {
             // Entrer dans la sélection de gare pour cette ligne
             g_level = NavLevel::GARE;
             g_gareListIdx = 0;
@@ -1013,28 +1128,21 @@ void handleEncoderButton(ButtonEventType type) {
             invalidateDisplayCache();
         }
     } else { // LONG_PRESS
-        if (g_level == NavLevel::CAROUSEL_TIMER) {
+        if (g_level == NavLevel::SETTINGS) {
+            saveSerpentinPrefs();
+            saveCarouselInterval();
+            g_level               = g_levelBeforeSettings;
+            g_carouselIntroActive = false;
+            invalidateDisplayCache();
+        } else if (g_level == NavLevel::CAROUSEL_TIMER) {
             saveCarouselInterval();
             g_level               = NavLevel::CAROUSEL;
             g_carouselIntroActive = false;
             invalidateDisplayCache();
-        } else if (g_level == NavLevel::GARE) {
+        } else {
             g_level               = NavLevel::LIGNE;
             g_carouselIntroActive = false;
             invalidateDisplayCache();
-        } else {
-            // Appui long en vue LIGNE ou CARROUSEL : active/désactive rapidement le Serpentin
-            g_serpEnabled = !g_serpEnabled;
-            saveSerpentinPrefs();
-            uint32_t now = millis();
-            showSerpentinBanner(now);
-            uint8_t activeL = (g_level == NavLevel::CAROUSEL) ? g_carouselLigneIdx : g_ligneIdx;
-            if (g_serpEnabled) {
-                startSerpentin((LigneId)activeL, now);
-            } else {
-                g_traceFinished   = true;
-                g_forceLedRepaint = true;
-            }
         }
     }
 }
