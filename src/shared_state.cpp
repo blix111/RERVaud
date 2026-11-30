@@ -6,6 +6,7 @@ SharedData g_sharedData;
 AppSettings g_settings;
 SemaphoreHandle_t g_dataMutex = nullptr;
 std::atomic<uint8_t> g_currentMode{0};
+std::atomic<uint8_t> g_liveFilterIdx{0};
 std::atomic<int8_t> g_forcePollGare{-1};
 std::atomic<bool> g_studioLedOverride{false};
 

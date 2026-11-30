@@ -36,5 +36,5 @@ void loop() {
   // Écoute en permanence les commandes USB WebSerial du Studio (couleurs, settings, remap, test)
   // même sans avoir démarré avec BNav2 enfoncé.
   CalibTool::pollBackground();
-  vTaskDelay(pdMS_TO_TICKS(20));
+  vTaskDelay(pdMS_TO_TICKS(5));
 }

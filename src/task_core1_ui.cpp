@@ -51,6 +51,18 @@ void taskCore1Ui(void* param) {
       }
     }
 
+    // --- Rotation encodeur avec Nav2 maintenu (filtrage par ligne/famille en mode LIVE) ---
+    int navDelta = ButtonInput::takeNavHeldEncoderDelta();
+    if (navDelta != 0) {
+      if (g_studioLedOverride.load()) {
+        g_studioLedOverride.store(false);
+      }
+      if (ModeManager::current() == Mode::LIVE ||
+          ModeManager::current() == Mode::LIVE_TRAINS) {
+        ModeLive::handleFilterDelta(navDelta);
+      }
+    }
+
     // --- Rotation encodeur ---
     int delta = ButtonInput::takeEncoderDelta();
     if (delta != 0) {

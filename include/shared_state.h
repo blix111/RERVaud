@@ -5,40 +5,33 @@
 #include "colors.h"
 
 #define NB_GARES_PIVOT 29   // indexé par index GARES[] (28 gares + HORS)
-#define MAX_BOARD_ENTRIES 10
-#define MAX_TRAINS 32
+#define MAX_TRIP_STOPS 16   // nb max d'arrêts PCB suivis par course (RE33 en compte 13)
+#define MAX_LIVE_TRIPS 64   // nb max de courses temps réel simultanées sur tout le réseau
+#define MAX_FETCH_TRIPS 24  // nb max de courses parsées par requête stationboard
 
 enum class PaxLevel : uint8_t { PAX_UNKNOWN, PAX_LOW, PAX_MEDIUM, PAX_HIGH };
 
-struct StationboardEntry {
-  uint8_t ligne;          // (LigneId) ou 0xFF si ligne non représentée sur la carte
-  char ligneCode[6];
-  char destination[24];
-  time_t scheduled;
-  time_t realtime;
-  int16_t delayMin;
-  bool cancelled;
+struct TripStop {
+  uint8_t gareIdx;     // index dans GARES[] (0..28)
+  int16_t delayMin;    // retard réel (minutes) à cet arrêt
+  uint32_t arrival;    // epoch réel d'arrivée (0 si gare d'origine)
+  uint32_t departure;  // epoch réel de départ (0 si terminus)
 };
 
-struct TrainPosition {
-  LigneId ligne;
-  uint8_t gareAmontIdx;
-  uint8_t gareAvalIdx;
-  time_t depAmont;
-  time_t arrAval;
-  int16_t delayMin;
+struct LiveTrip {
+  uint8_t ligne;          // (LigneId)
   bool cancelled;
-  bool active;
+  uint8_t nbStops;
+  char tripName[12];      // identifiant unique de course (ex. "RE 18412", "R 12345")
+  char destination[24];   // destination (ex. "Annemasse", "St-Maurice")
+  uint32_t firstTime;     // premier horaire connu de la course
+  uint32_t lastTime;      // dernier horaire connu (pour purge automatique)
+  TripStop stops[MAX_TRIP_STOPS];
 };
 
 struct SharedData {
-  StationboardEntry boards[NB_GARES_PIVOT][MAX_BOARD_ENTRIES];
-  uint8_t boardCount[NB_GARES_PIVOT];
-  bool boardPolled[NB_GARES_PIVOT];
-  uint32_t boardPollMs[NB_GARES_PIVOT];
-
-  TrainPosition trains[MAX_TRAINS];
-  uint8_t nbTrains;
+  LiveTrip trips[MAX_LIVE_TRIPS];
+  uint8_t nbTrips;
 
   PaxLevel paxByGare[64];
 
@@ -66,6 +59,7 @@ extern SharedData g_sharedData;
 extern AppSettings g_settings;
 extern SemaphoreHandle_t g_dataMutex;
 extern std::atomic<uint8_t> g_currentMode;
+extern std::atomic<uint8_t> g_liveFilterIdx; // filtre actif en mode LIVE (0=TOUS, 1=ALLR, 2=ALRE, 3=ALLS, 4..17=R1..S52)
 extern std::atomic<int8_t> g_forcePollGare; // -1 = normal, >=0 = forcer poll immédiat de cette gare, 99 = tout re-poller
 extern std::atomic<bool> g_studioLedOverride; // true = le Studio Web/USB contrôle directement les LEDs
 

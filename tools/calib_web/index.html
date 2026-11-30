@@ -158,6 +158,103 @@
     color: #fff;
     text-shadow: 0 1px 2px rgba(0,0,0,0.7);
   }
+  .filter-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 10px 12px;
+    margin-bottom: 12px;
+    background: #0e1628;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+  }
+  .filter-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 42px;
+    padding: 4px 9px;
+    border-radius: 6px;
+    font-weight: 700;
+    font-size: 12px;
+    color: #fff;
+    text-shadow: 0 1px 2px rgba(0,0,0,0.7);
+    border: 2px solid #fff6;
+    cursor: pointer;
+    user-select: none;
+    transition: opacity 0.12s, transform 0.12s;
+  }
+  .filter-pill.off {
+    opacity: 0.24;
+    border-color: transparent;
+    filter: grayscale(0.7);
+  }
+  .filter-pill:hover { transform: translateY(-1px); }
+  .autopoll-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    padding: 9px 12px;
+    margin-bottom: 12px;
+    background: #0e1628;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    font-size: 13px;
+  }
+  .autopoll-bar label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    font-weight: 600;
+  }
+  .sim-wrap {
+    position: relative;
+    background: #070c18;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  .sim-svg {
+    width: 100%;
+    height: auto;
+    display: block;
+    user-select: none;
+  }
+  .sim-tooltip {
+    position: absolute;
+    pointer-events: none;
+    display: none;
+    background: rgba(15, 23, 42, 0.96);
+    border: 1px solid var(--accent);
+    border-radius: 8px;
+    padding: 8px 11px;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--text);
+    box-shadow: 0 8px 24px rgba(0,0,0,0.55);
+    z-index: 20;
+    max-width: 280px;
+  }
+  .sim-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 14px;
+    align-items: center;
+    margin-top: 10px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .sim-dot {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    margin-right: 5px;
+    vertical-align: middle;
+  }
   .led-matrix {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(46px, 1fr));
@@ -233,12 +330,13 @@
     <input type="text" id="ipInput" placeholder="IP ESP32 (ex: 192.168.1.45 ou 192.168.4.1)" style="width:230px">
     <button class="primary" onclick="connectHttp()">Connecter par IP (Wi-Fi)</button>
     <button class="primary" onclick="connectUsb()">Connecter par USB (WebSerial)</button>
-    <button onclick="sendCmd('CLEARLEDS')">Éteindre LEDs</button>
+    <button onclick="prevProjectedLeds.clear();sendCmd('CLEARLEDS')">Éteindre LEDs</button>
   </div>
 </header>
 
 <nav class="tabs">
-  <button class="tab-btn active" onclick="openTab('tab-live', this)">1. Comparateur Temps Réel ("Vraie Vie" CFF vs PCB)</button>
+  <button class="tab-btn active" onclick="openTab('tab-sim', this)">0. Carte Simulateur PCB (Live Visuel)</button>
+  <button class="tab-btn" onclick="openTab('tab-live', this)">1. Comparateur Temps Réel ("Vraie Vie" CFF vs PCB)</button>
   <button class="tab-btn" onclick="openTab('tab-colors', this)">2. Couleurs des 14 Lignes (RGB & Alternance)</button>
   <button class="tab-btn" onclick="openTab('tab-remap', this)">3. Remapping & Test Lignes / Gares</button>
   <button class="tab-btn" onclick="openTab('tab-settings', this)">4. Settings API, Retards & Luminosité</button>
@@ -246,20 +344,104 @@
 </nav>
 
 <main>
+  <!-- ==================== ONGLET 0 : CARTE SIMULATEUR PCB ==================== -->
+  <section id="tab-sim" class="tab-pane active">
+    <div class="card">
+      <h2>
+        <span>Simulateur Visuel de la Carte RER Vaud (LEDs & Gares)</span>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <span id="simStatsBadge" class="badge">0 train affiché</span>
+          <button class="primary" onclick="fetchRealLifeTrains()">Rafraîchir l'API CFF</button>
+          <button onclick="requestEsp32LiveState()" title="Lit les courses LiveTrip actuellement en RAM dans l'ESP32 (USB)">Lire RAM ESP32 (LIVEJSON)</button>
+          <button class="success" onclick="projectAllLiveTrainsToBoard()">Projeter sur le PCB</button>
+        </div>
+      </h2>
+
+      <div class="autopoll-bar">
+        <div style="display:inline-flex;align-items:center;gap:6px">
+          <span style="color:var(--muted);font-weight:600">Source :</span>
+          <select id="simSourceSelect" onchange="renderSimMap()">
+            <option value="js">Simulateur Navigateur (API directe)</option>
+            <option value="esp32">État réel ESP32 (RAM via USB)</option>
+          </select>
+        </div>
+        <div style="display:inline-flex;align-items:center;gap:6px">
+          <span style="color:var(--muted);font-weight:600">Couleurs :</span>
+          <select id="simColorModeSelect" onchange="renderSimMap()">
+            <option value="delay">Couleur de retard (comme PCB LIVE)</option>
+            <option value="line">Couleur officielle de ligne</option>
+          </select>
+        </div>
+        <label><input type="checkbox" id="simShowLedIdx" onchange="renderSimMap()"> Afficher #LED</label>
+        <span id="simEspBadge" class="badge" style="margin-left:auto">ESP32 : non lu</span>
+      </div>
+
+      <div class="filter-bar">
+        <span style="color:var(--muted);font-weight:600;margin-right:4px">Filtre :</span>
+        <button onclick="setLiveFilterPreset('ALL')">Tous</button>
+        <button onclick="setLiveFilterPreset('R')">Tous R</button>
+        <button onclick="setLiveFilterPreset('RE')">Tous RE</button>
+        <button onclick="setLiveFilterPreset('S')">Tous S</button>
+        <button onclick="setLiveFilterPreset('NONE')">Aucun</button>
+        <span style="width:1px;height:22px;background:var(--border);margin:0 4px"></span>
+        <div id="simFilterPills" style="display:flex;flex-wrap:wrap;gap:5px;align-items:center"></div>
+      </div>
+
+      <div class="sim-wrap" id="simWrap">
+        <svg id="simSvg" class="sim-svg" viewBox="0 0 1100 620" xmlns="http://www.w3.org/2000/svg"></svg>
+        <div id="simTooltip" class="sim-tooltip"></div>
+      </div>
+
+      <div class="sim-legend">
+        <span><span class="sim-dot" style="background:#00e600"></span>À l'heure (+0 min)</span>
+        <span><span class="sim-dot" style="background:#ffb400"></span>Retard +1..2 min</span>
+        <span><span class="sim-dot" style="background:#ff4100"></span>Retard +3..4 min</span>
+        <span><span class="sim-dot" style="background:#ff0000"></span>Retard ≥ +5 min</span>
+        <span><span class="sim-dot" style="background:#334155;border:1px solid #94a3b8"></span>Gare (THT)</span>
+        <span><span class="sim-dot" style="background:#1e293b"></span>LED rail éteinte (survolez pour voir Bus/Index, cliquez pour allumer sur le PCB)</span>
+      </div>
+    </div>
+  </section>
+
   <!-- ==================== ONGLET 1 : COMPARATEUR VRAIE VIE ==================== -->
-  <section id="tab-live" class="tab-pane active">
+  <section id="tab-live" class="tab-pane">
     <div class="card">
       <h2>
         <span>Comparateur Temps Réel — Trains CFF en circulation vs LEDs du PCB</span>
-        <div style="display:flex;gap:8px;align-items:center">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
           <span id="liveLastUpdate" class="badge">Non rafraîchi</span>
           <button class="primary" onclick="fetchRealLifeTrains()">Rafraîchir l'API CFF maintenant</button>
-          <button class="success" onclick="projectAllLiveTrainsToBoard()">Projeter tous ces trains sur la carte</button>
+          <button class="success" id="btnProjectLive" onclick="projectAllLiveTrainsToBoard()">Projeter les trains filtrés sur la carte</button>
         </div>
       </h2>
       <p class="sub">
-        Interroge directement <code>transport.opendata.ch</code> pour toutes les gares du réseau, calcule la position réelle de chaque train entre sa gare de départ et sa prochaine gare, indique la LED exacte <code>(Bus, Index)</code> qui doit s'allumer et permet de tester chaque train sur la carte.
+        Interroge directement <code>transport.opendata.ch</code> pour toutes les gares du réseau, calcule la position réelle de chaque train entre sa gare de départ et sa prochaine gare, indique la LED exacte <code>(Bus, Index)</code> qui doit s'allumer et permet de filtrer et projeter ces trains sur la carte.
       </p>
+
+      <!-- Barre Polling Automatique réglable -->
+      <div class="autopoll-bar">
+        <label><input type="checkbox" id="autoPollEnabled" onchange="updateAutoPollSettings()"> Polling automatique</label>
+        <div style="display:inline-flex;align-items:center;gap:6px">
+          <span style="color:var(--muted)">Intervalle :</span>
+          <input type="number" id="autoPollSec" value="30" min="5" max="300" step="5" style="width:72px" onchange="updateAutoPollSettings()">
+          <span style="color:var(--muted)">sec</span>
+        </div>
+        <label><input type="checkbox" id="autoProjectEnabled" checked> Projeter automatiquement sur le PCB à chaque refresh</label>
+        <span id="autoPollCountdown" class="badge" style="margin-left:auto">Auto-refresh arrêté</span>
+      </div>
+
+      <!-- Barre de Filtres par famille / ligne (affichage + projection PCB) -->
+      <div class="filter-bar">
+        <span style="color:var(--muted);font-weight:600;margin-right:4px">Filtre :</span>
+        <button onclick="setLiveFilterPreset('ALL')">Tous</button>
+        <button onclick="setLiveFilterPreset('R')">Tous R</button>
+        <button onclick="setLiveFilterPreset('RE')">Tous RE</button>
+        <button onclick="setLiveFilterPreset('S')">Tous S</button>
+        <button onclick="setLiveFilterPreset('NONE')">Aucun</button>
+        <span style="width:1px;height:22px;background:var(--border);margin:0 4px"></span>
+        <div id="liveFilterPills" style="display:flex;flex-wrap:wrap;gap:5px;align-items:center"></div>
+        <span id="liveFilterCount" class="badge" style="margin-left:auto">0 train</span>
+      </div>
       <div style="overflow-x:auto">
         <table>
           <thead>
@@ -342,15 +524,31 @@
     <div class="grid-2">
       <div class="card">
         <h2>
-          <span>Inspection & Test d'une Ligne sur la Carte</span>
-          <select id="remapLineSelect" onchange="renderRemapView()"></select>
+          <span>Inspection & Tracé Ordonné du Firmware (Ligne / Tronçon)</span>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+            <select id="remapLineSelect" onchange="onRemapLineChanged()"></select>
+            <select id="remapSegmentSelect" onchange="onRemapSegmentChanged()" style="max-width:240px"></select>
+          </div>
         </h2>
-        <p class="sub">Vérifiez l'ordre des LEDs d'une ligne, faites circuler un train de test LED par LED, ou modifiez ses tronçons.</p>
-        <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px">
-          <button class="primary" onclick="previewSelectedLineOnBoard()">Allumer toute la ligne sur le PCB</button>
-          <button class="success" id="btnAnimLine" onclick="toggleLineAnimation()">Animer un train de test LED par LED</button>
-          <button onclick="sendCmd('REVIEW OFF');sendCmd('CLEARLEDS')">Arrêter l'aperçu</button>
+        <p class="sub">
+          Visualisez l'<b>ordre exact des LEDs enregistré par le firmware</b> pour toute une ligne ou un tronçon précis : les gares s'allument en <b>blanc</b> et les rails dans la couleur de la ligne.
+        </p>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px">
+          <button class="success" id="btnAnimLine" onclick="toggleLineAnimation()">▶ Animer LED par LED</button>
+          <button onclick="stepOrderedTrace(-1)" title="Reculer d'une LED">◀ Préc.</button>
+          <button onclick="stepOrderedTrace(1)" title="Avancer d'une LED">Suiv. ▶</button>
+          <button id="btnAnimDir" onclick="toggleTraceDirection()">Sens : Aller →</button>
+          <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--muted)">
+            Vitesse :
+            <input type="number" id="animSpeedMs" value="300" min="60" max="2000" step="50" style="width:70px" onchange="restartAnimIfRunning()"> ms
+          </label>
+          <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;cursor:pointer">
+            <input type="checkbox" id="animKeepTrail" checked> Garder la traînée
+          </label>
+          <button class="primary" onclick="previewSelectedLineOnBoard()">Tout allumer (REVIEW)</button>
+          <button onclick="stopLineAnimation();sendCmd('REVIEW OFF');sendCmd('CLEARLEDS')">Éteindre</button>
         </div>
+        <div id="traceStatusBanner" class="badge" style="margin-bottom:10px;display:inline-flex">Prêt — cliquez sur « ▶ Animer LED par LED » ou « Suiv. ▶ »</div>
         <div id="lineSegmentsSummary" style="max-height:420px;overflow-y:auto"></div>
       </div>
 
@@ -549,7 +747,7 @@ const INITIAL_GARES = [
   { idx:8,  code:"ROLL", api:"Rolle",             bus:1, index:6,  pivot:true },
   { idx:9,  code:"ALLA", api:"Allaman",           bus:1, index:8,  pivot:true },
   { idx:10, code:"MORG", api:"Morges",            bus:1, index:13, pivot:true },
-  { idx:11, code:"RENE", api:"Renens",            bus:1, index:19, pivot:true },
+  { idx:11, code:"RENE", api:"Renens VD",         bus:1, index:19, pivot:true },
   { idx:12, code:"LAUS", api:"Lausanne",          bus:1, index:23, pivot:true },
   { idx:13, code:"VEVE", api:"Vevey",             bus:1, index:38, pivot:true },
   { idx:14, code:"MONT", api:"Montreux",          bus:1, index:44, pivot:true },
@@ -582,10 +780,10 @@ function buildInitialTroncons() {
   addRange(0, 12, 21, [{code:"R3", amont:"VALL", aval:"RENE"}, {code:"R4", amont:"VALL", aval:"RENE"}]);
   addRange(0, 22, 30, [{code:"R1", amont:"YVER", aval:"RENE"}, {code:"R2", amont:"YVER", aval:"RENE"}, {code:"R3", amont:"VALL", aval:"RENE"}, {code:"R4", amont:"VALL", aval:"RENE"}]);
   addRange(0, 31, 41, [{code:"R8", amont:"LAUS", aval:"PUID"}, {code:"R9", amont:"LAUS", aval:"PUID"}]);
-  addRange(0, 43, 44, [{code:"R8", amont:"PUID", aval:"PALE"}, {code:"R9", amont:"PUID", aval:"PALE"}, {code:"S40", amont:"PUID", aval:"PALE"}]);
-  addRange(0, 46, 46, [{code:"R8", amont:"PALE", aval:"PAYE"}, {code:"R9", amont:"PALE", aval:"PAYE"}]);
-  addRange(0, 47, 55, [{code:"S40", amont:"ROMO", aval:"PALE"}]);
-  addRange(0, 57, 63, [{code:"S40", amont:"FRIB", aval:"ROMO"}]);
+  addRange(0, 43, 44, [{code:"R8", amont:"PUID", aval:"PALE"}, {code:"R9", amont:"PUID", aval:"PALE"}, {code:"S40", amont:"PUID", aval:"PALE"}, {code:"S41", amont:"PUID", aval:"PALE"}]);
+  addRange(0, 46, 46, [{code:"S40", amont:"ROMO", aval:"PALE"}, {code:"S41", amont:"ROMO", aval:"PALE"}, {code:"R8", amont:"PALE", aval:"PAYE"}, {code:"R9", amont:"PALE", aval:"PAYE"}]);
+  addRange(0, 47, 55, [{code:"S40", amont:"ROMO", aval:"PALE"}, {code:"S41", amont:"ROMO", aval:"PALE"}]);
+  addRange(0, 57, 63, [{code:"S40", amont:"FRIB", aval:"ROMO"}, {code:"S41", amont:"FRIB", aval:"ROMO"}]);
   addRange(0, 65, 77, [{code:"S30", amont:"YVER", aval:"FRIB"}]);
   addRange(0, 78, 90, [{code:"R8", amont:"PALE", aval:"PAYE"}, {code:"R9", amont:"PALE", aval:"PAYE"}]);
   // Bus 1
@@ -594,9 +792,9 @@ function buildInitialTroncons() {
   addRange(1, 7, 7,   [{code:"RE33", amont:"ROLL", aval:"ALLA"}]);
   addRange(1, 9, 12,  [{code:"R8", amont:"ALLA", aval:"MORG"}, {code:"R9", amont:"ALLA", aval:"MORG"}, {code:"RE33", amont:"ALLA", aval:"MORG"}]);
   addRange(1, 14, 17, [{code:"R8", amont:"MORG", aval:"RENE"}, {code:"R9", amont:"MORG", aval:"RENE"}, {code:"RE33", amont:"MORG", aval:"RENE"}]);
-  addRange(1, 18, 18, [{code:"R1", amont:"YVER", aval:"RENE"}, {code:"R2", amont:"YVER", aval:"RENE"}, {code:"R3", amont:"VALL", aval:"RENE"}, {code:"R4", amont:"VALL", aval:"RENE"}]);
-  addRange(1, 20, 22, [{code:"R1", amont:"RENE", aval:"LAUS"}, {code:"R2", amont:"RENE", aval:"LAUS"}, {code:"RE33", amont:"RENE", aval:"LAUS"}]);
-  addRange(1, 24, 37, [{code:"R1", amont:"LAUS", aval:"VEVE"}, {code:"R2", amont:"LAUS", aval:"VEVE"}, {code:"R3", amont:"LAUS", aval:"VEVE"}, {code:"RE33", amont:"LAUS", aval:"VEVE"}]);
+  addRange(1, 18, 18, [{code:"R1", amont:"YVER", aval:"RENE"}, {code:"R2", amont:"YVER", aval:"RENE"}, {code:"R3", amont:"VALL", aval:"RENE"}, {code:"R4", amont:"VALL", aval:"RENE"}, {code:"R8", amont:"MORG", aval:"RENE"}, {code:"R9", amont:"MORG", aval:"RENE"}, {code:"RE33", amont:"MORG", aval:"RENE"}]);
+  addRange(1, 20, 22, [{code:"R1", amont:"RENE", aval:"LAUS"}, {code:"R2", amont:"RENE", aval:"LAUS"}, {code:"R3", amont:"RENE", aval:"LAUS"}, {code:"R4", amont:"RENE", aval:"LAUS"}, {code:"R8", amont:"RENE", aval:"LAUS"}, {code:"R9", amont:"RENE", aval:"LAUS"}, {code:"RE33", amont:"RENE", aval:"LAUS"}]);
+  addRange(1, 24, 37, [{code:"R1", amont:"LAUS", aval:"VEVE"}, {code:"R2", amont:"LAUS", aval:"VEVE"}, {code:"R3", amont:"LAUS", aval:"VEVE"}, {code:"R4", amont:"LAUS", aval:"VEVE"}, {code:"RE33", amont:"LAUS", aval:"VEVE"}]);
   addRange(1, 39, 43, [{code:"R1", amont:"VEVE", aval:"MONT"}, {code:"R2", amont:"VEVE", aval:"MONT"}, {code:"RE33", amont:"VEVE", aval:"MONT"}]);
   addRange(1, 45, 46, [{code:"R1", amont:"MONT", aval:"VILL"}, {code:"R2", amont:"MONT", aval:"VILL"}, {code:"RE33", amont:"MONT", aval:"VILL"}]);
   addRange(1, 48, 50, [{code:"R1", amont:"VILL", aval:"AIGL"}, {code:"R2", amont:"VILL", aval:"AIGL"}, {code:"RE33", amont:"VILL", aval:"AIGL"}]);
@@ -606,13 +804,13 @@ function buildInitialTroncons() {
   addRange(2, 0, 2,   [{code:"S5", amont:"MORA", aval:"KERZ"}, {code:"S52", amont:"MORA", aval:"KERZ"}]);
   addRange(2, 4, 6,   [{code:"R9", amont:"AVEN", aval:"MORA"}, {code:"S5", amont:"AVEN", aval:"MORA"}, {code:"S52", amont:"AVEN", aval:"MORA"}]);
   addRange(2, 8, 8,   [{code:"R8", amont:"PAYE", aval:"AVEN"}, {code:"R9", amont:"PAYE", aval:"AVEN"}, {code:"S52", amont:"PAYE", aval:"AVEN"}]);
-  addRange(2, 10, 10, [{code:"R8", amont:"PALE", aval:"PAYE"}, {code:"S30", amont:"ESTA", aval:"PAYE"}]);
+  addRange(2, 10, 10, [{code:"R8", amont:"PALE", aval:"PAYE"}, {code:"R9", amont:"PALE", aval:"PAYE"}, {code:"S30", amont:"ESTA", aval:"PAYE"}]);
   addRange(2, 11, 17, [{code:"S30", amont:"ESTA", aval:"PAYE"}]);
   addRange(2, 19, 24, [{code:"S30", amont:"YVER", aval:"ESTA"}]);
   addRange(2, 25, 28, [{code:"R7", amont:"PUID", aval:"VEVE"}]);
   // Bus 3
   addRange(3, 0, 8,   [{code:"S5", amont:"KERZ", aval:"HORS"}, {code:"S52", amont:"KERZ", aval:"HORS"}]);
-  addRange(3, 11, 16, [{code:"S5", amont:"KERZ", aval:"INS"}]);
+  addRange(3, 11, 16, [{code:"S5", amont:"KERZ", aval:"INS"}, {code:"S52", amont:"KERZ", aval:"INS"}]);
   addRange(3, 18, 25, [{code:"S5", amont:"INS",  aval:"NEUC"}]);
   addRange(3, 27, 36, [{code:"R13", amont:"GRAN", aval:"NEUC"}]);
   addRange(3, 38, 38, [{code:"R1", amont:"GRAN", aval:"YVER"}, {code:"R13", amont:"YVER", aval:"GRAN"}]);
@@ -747,6 +945,13 @@ function handleSerialLine(line) {
     } catch (e) {}
     return;
   }
+  if (line.startsWith("@LIVEJSON@")) {
+    try {
+      const obj = JSON.parse(line.slice(10));
+      handleEsp32LiveJson(obj);
+    } catch (e) {}
+    return;
+  }
   if (line.startsWith("@LISTJSON@")) {
     try {
       const obj = JSON.parse(line.slice(10));
@@ -824,6 +1029,7 @@ function renderColorsTable() {
     `;
     tbody.appendChild(tr);
   });
+  if (typeof renderSimMap === "function") renderSimMap();
 }
 
 function pushColorToBoard(c) {
@@ -879,7 +1085,7 @@ function resetDefaultColors() {
 // =============================================================================
 const LINE_CHAINS = [
   { ligne:"R1",   gares:["GRAN","YVER","RENE","LAUS","VEVE","MONT","VILL","AIGL","BEX","STMA"] },
-  { ligne:"R2",   gares:["YVER","RENE","LAUS","VEVE","MONT","VILL","AIGL","BEX"] },
+  { ligne:"R2",   gares:["GRAN","YVER","RENE","LAUS","VEVE","MONT","VILL","AIGL","BEX","STMA"] },
   { ligne:"R3",   gares:["VALL","RENE","LAUS","VEVE"] },
   { ligne:"R4",   gares:["BRAS","VALL","RENE","LAUS","VEVE"] },
   { ligne:"R7",   gares:["PUID","VEVE"] },
@@ -909,16 +1115,36 @@ const REAL_TRAVEL_SEC = {
   "INS-NEUC":1080,  "ESTA-YVER":1140, "ESTA-PAYE":600,  "FRIB-YVER":3120
 };
 
-function getTravelSec(codeA, codeB) {
+const RE33_TRAVEL_SEC = {
+  "GLAN-NYON":240, "GLAN-ROLL":300, "ALLA-ROLL":300, "ALLA-MORG":300,
+  "MORG-RENE":300, "LAUS-RENE":240, "LAUS-VEVE":720, "MONT-VEVE":300,
+  "MONT-VILL":240, "AIGL-VILL":360, "AIGL-BEX":240,  "BEX-STMA":240
+};
+
+function getTravelSec(codeA, codeB, ligne) {
   const key = [codeA, codeB].sort().join("-");
   const scale = parseInt(document.getElementById("cfg_travelScalePct").value) || 100;
-  return Math.round(((REAL_TRAVEL_SEC[key] || 480) * scale) / 100);
+  const base = (ligne === "RE33" && RE33_TRAVEL_SEC[key]) ? RE33_TRAVEL_SEC[key] : (REAL_TRAVEL_SEC[key] || 480);
+  return Math.round((base * scale) / 100);
 }
 
 function getOrderedSegmentLedsJs(codeA, codeB) {
   const gA = gares.find(g => g.code === codeA);
   const gB = gares.find(g => g.code === codeB);
   let leds = [];
+  if ((codeA === "PALE" && codeB === "PAYE") || (codeA === "PAYE" && codeB === "PALE")) {
+    // Bus 0 idx 46 (jonction juste après PALE), puis Bus 0 (90 -> 78 décroissant), puis Bus 2 (10, juste avant PAYE)
+    const junc46 = troncons.filter(t => t.bus === 0 && t.index === 46 && t.lignes.some(l => (l.amont === "PALE" && l.aval === "PAYE") || (l.amont === "PAYE" && l.aval === "PALE")));
+    const bus0 = troncons
+      .filter(t => t.bus === 0 && t.index !== 46 && t.lignes.some(l => (l.amont === "PALE" && l.aval === "PAYE") || (l.amont === "PAYE" && l.aval === "PALE")))
+      .sort((a, b) => b.index - a.index);
+    const bus2 = troncons
+      .filter(t => t.bus === 2 && t.lignes.some(l => (l.amont === "PALE" && l.aval === "PAYE") || (l.amont === "PAYE" && l.aval === "PALE")))
+      .sort((a, b) => a.index - b.index);
+    leds = [...junc46, ...bus0, ...bus2].map(t => ({ bus: t.bus, index: t.index }));
+    if (codeA === "PAYE") leds.reverse();
+    return leds;
+  }
   if ((codeA === "YVER" && codeB === "RENE") || (codeA === "RENE" && codeB === "YVER")) {
     for (const b of [3, 0, 1]) {
       for (const t of troncons) {
@@ -952,91 +1178,429 @@ function getOrderedSegmentLedsJs(codeA, codeB) {
   return leds;
 }
 
-function resolveLineJs(cat, num, stationApi, to) {
-  cat = (cat || "").toUpperCase();
-  num = (num || "").toUpperCase();
+// Vérifie qu'une gare (code) appartient bien au tracé officiel de la ligne
+function isGareOnLineJs(ligne, code) {
+  return LINE_CHAINS.some(ch => ch.ligne === ligne && ch.gares.includes(code));
+}
+
+function resolveLineJs(cat, num) {
+  cat = (cat || "").toUpperCase().replace(/\s+/g, "");
+  num = (num || "").toUpperCase().replace(/\s+/g, "");
   const comb = cat + num;
   if (LINE_CODES.includes(comb)) return comb;
+  if (LINE_CODES.includes(cat)) return cat;
   if (LINE_CODES.includes(num)) return num;
   const alias = { S1:"R1", S2:"R2", S3:"R3", S4:"R4", S7:"R7", S8:"R8", S9:"R9" };
   if (alias[comb]) return alias[comb];
-  if (cat === "RE") return "RE33";
-  if (cat === "R" || cat === "S") {
-    const s = (stationApi + " " + (to || "")).toLowerCase();
-    if (s.includes("brassus")) return "R4";
-    if (s.includes("vallorbe")) return "R3";
-    if (s.includes("estavayer")) return "S30";
-    if (s.includes("romont") || s.includes("fribourg") || s.includes("freiburg")) return "S40";
-    if (s.includes("kerzers") || s.includes("bern") || s.includes("ins")) return "S5";
-    if (s.includes("neuch") && (s.includes("grandson") || s.includes("yverdon"))) return "R13";
-    if (s.includes("payerne") || s.includes("avenches") || s.includes("pal")) return "R8";
-    if (s.includes("puidoux") && s.includes("vevey")) return "R7";
-    if (cat === "R") return "R1";
-  }
+  if (alias[cat]) return alias[cat];
+  // Aucun fallback générique ("R" -> R1, "RE" -> RE33) : évite de transformer
+  // Nyon-St-Cergue, Morges-Bière, Vevey-Blonay, Fribourg-Thun ou des RE hors-réseau en R1/RE33 !
   return null;
 }
 
 function matchDestCodeJs(dest) {
   if (!dest) return null;
   const d = dest.toLowerCase();
+  // Mot entier pour "ins" et "bex" afin que "Yverdon-les-Bains" ne matche jamais "INS"
+  if (/(^|[^a-z])ins([^a-z]|$)/i.test(d)) return "INS";
+  if (/(^|[^a-z])bex([^a-z]|$)/i.test(d)) return "BEX";
   for (const g of gares) {
+    if (g.code === "INS" || g.code === "BEX") continue;
     if (g.api && d.includes(g.api.toLowerCase())) return g.code;
   }
-  if (d.includes("gen") || d.includes("annemasse") || d.includes("coppet")) return "NYON";
-  if (d.includes("bern")) return "HORS";
-  if (d.includes("murten")) return "MORA";
-  if (d.includes("freiburg")) return "FRIB";
-  if (d.includes("pal")) return "PALE";
-  if (d.includes("neuch")) return "NEUC";
+  if (d.includes("renens")) return "RENE";
   if (d.includes("yverdon")) return "YVER";
+  if (d.includes("gen") || d.includes("annemasse") || d.includes("coppet") ||
+      d.includes("lancy") || d.includes("eaux-vives") || d.includes("champel") ||
+      d.includes("chene") || d.includes("chêne")) return "NYON";
+  if (d.includes("bern")) return "HORS";
+  if (d.includes("murten") || d.includes("morat")) return "MORA";
+  if (d.includes("freiburg") || d.includes("fribourg")) return "FRIB";
+  if (d.includes("pal")) return "PALE";
+  if (d.includes("neuch") || d.includes("biel") || d.includes("bienne")) return "NEUC";
   if (d.includes("estavayer")) return "ESTA";
-  if (d.includes("maurice") || d.includes("martigny")) return "STMA";
+  if (d.includes("maurice") || d.includes("martigny") || d.includes("sion") || d.includes("sierre") || d.includes("brig")) return "STMA";
   if (d.includes("brassus")) return "BRAS";
   return null;
 }
 
 let computedLiveTrains = [];
 let liveBoardsByGare = {};
+let activeLiveFilters = new Set(LINE_CODES);
+let liveFetchInProgress = false;
+let autoPollTickTimer = null;
+let autoPollRemainingSec = 0;
 
-async function fetchRealLifeTrains() {
+function getFilteredLiveTrains() {
+  return computedLiveTrains.filter(t => activeLiveFilters.has(t.ligne));
+}
+
+function renderLiveFilterPills() {
+  const containers = [
+    document.getElementById("liveFilterPills"),
+    document.getElementById("simFilterPills")
+  ].filter(Boolean);
+  for (const container of containers) {
+    container.innerHTML = "";
+    for (const code of LINE_CODES) {
+      const c = getColorObj(code);
+      const hex1 = rgbToHex(c.r1, c.g1, c.b1);
+      const hex2 = rgbToHex(c.r2, c.g2, c.b2);
+      const bg = c.alt ? `linear-gradient(90deg, ${hex1} 50%, ${hex2} 50%)` : hex1;
+      const btn = document.createElement("span");
+      btn.className = "filter-pill" + (activeLiveFilters.has(code) ? "" : " off");
+      btn.style.background = bg;
+      btn.textContent = code;
+      btn.title = `Afficher / masquer ${code}`;
+      btn.onclick = () => toggleLiveFilterLine(code);
+      container.appendChild(btn);
+    }
+  }
+  updateLiveFilterCounter();
+}
+
+function updateLiveFilterCounter() {
+  const filtered = getFilteredLiveTrains();
+  const countEl = document.getElementById("liveFilterCount");
+  if (countEl) {
+    countEl.textContent = `${filtered.length} / ${computedLiveTrains.length} trains affichés`;
+  }
+  const btn = document.getElementById("btnProjectLive");
+  if (btn) {
+    btn.textContent = filtered.length > 0
+      ? `Projeter les ${filtered.length} trains filtrés sur la carte`
+      : `Projeter les trains filtrés sur la carte`;
+  }
+}
+
+function toggleLiveFilterLine(code) {
+  if (activeLiveFilters.has(code)) activeLiveFilters.delete(code);
+  else activeLiveFilters.add(code);
+  renderLiveFilterPills();
+  renderLiveTrainsTable();
+}
+
+function setLiveFilterPreset(preset) {
+  activeLiveFilters.clear();
+  if (preset === "ALL") {
+    LINE_CODES.forEach(c => activeLiveFilters.add(c));
+  } else if (preset === "R") {
+    LINE_CODES.filter(c => c.startsWith("R") && !c.startsWith("RE")).forEach(c => activeLiveFilters.add(c));
+  } else if (preset === "RE") {
+    LINE_CODES.filter(c => c.startsWith("RE")).forEach(c => activeLiveFilters.add(c));
+  } else if (preset === "S") {
+    LINE_CODES.filter(c => c.startsWith("S")).forEach(c => activeLiveFilters.add(c));
+  }
+  renderLiveFilterPills();
+  renderLiveTrainsTable();
+}
+
+function updateAutoPollSettings() {
+  const enabled = document.getElementById("autoPollEnabled").checked;
+  let sec = parseInt(document.getElementById("autoPollSec").value) || 30;
+  if (sec < 5) sec = 5;
+  if (sec > 300) sec = 300;
+  document.getElementById("autoPollSec").value = sec;
+
+  if (autoPollTickTimer) {
+    clearInterval(autoPollTickTimer);
+    autoPollTickTimer = null;
+  }
+
+  const badge = document.getElementById("autoPollCountdown");
+  if (!enabled) {
+    badge.textContent = "Auto-refresh arrêté";
+    badge.className = "badge";
+    return;
+  }
+
+  autoPollRemainingSec = sec;
+  badge.textContent = `Prochain refresh dans ${autoPollRemainingSec} s`;
+  badge.className = "badge ok";
+
+  // Déclenche un premier refresh immédiat si aucun train n'a encore été chargé
+  if (Object.keys(liveBoardsByGare).length === 0) {
+    fetchRealLifeTrains(true);
+  }
+
+  autoPollTickTimer = setInterval(() => {
+    if (liveFetchInProgress) return;
+    autoPollRemainingSec--;
+    if (autoPollRemainingSec <= 0) {
+      autoPollRemainingSec = parseInt(document.getElementById("autoPollSec").value) || 30;
+      fetchRealLifeTrains(true);
+    } else {
+      if (liveTripsMap.size > 0) recomputeRealLifePositions();
+      badge.textContent = `Prochain refresh dans ${autoPollRemainingSec} s`;
+    }
+  }, 1000);
+}
+
+// Gares pivots par ligne (identique au firmware task_core0_network.cpp)
+const LINE_POLL_PIVOTS = {
+  R1:   ["GRAN","YVER","LAUS","VEVE","AIGL","STMA"],
+  R2:   ["YVER","LAUS","VEVE","AIGL","BEX"],
+  R3:   ["VALL","RENE","LAUS","VEVE"],
+  R4:   ["BRAS","VALL","RENE","LAUS","VEVE"],
+  R7:   ["PUID","VEVE"],
+  R8:   ["ALLA","LAUS","PALE","PAYE","AVEN"],
+  R9:   ["ALLA","LAUS","PALE","PAYE","MORA"],
+  R13:  ["YVER","NEUC"],
+  RE33: ["NYON","MORG","LAUS","VEVE","AIGL","STMA"],
+  S5:   ["NEUC","AVEN","KERZ"],
+  S30:  ["YVER","PAYE","FRIB"],
+  S40:  ["PUID","PALE","FRIB"],
+  S41:  ["PUID","PALE","FRIB"],
+  S52:  ["PAYE","INS","KERZ"]
+};
+
+function matchPassStationCodeJs(stName) {
+  if (!stName) return null;
+  const s = stName.trim();
+  const sl = s.toLowerCase();
+  if (sl === "le brassus") return "BRAS";
+  if (sl === "vallorbe") return "VALL";
+  if (sl === "puidoux" || sl === "puidoux-chexbres") return "PUID";
+  if (s.length <= 12 && sl.includes("pal") && sl.includes("zieux")) return "PALE";
+  if (sl === "romont" || sl === "romont fr") return "ROMO";
+  if (s.length <= 20 && (sl.includes("fribourg") || sl.includes("freiburg"))) return "FRIB";
+  if (sl === "nyon") return "NYON";
+  if (sl === "gland") return "GLAN";
+  if (sl === "rolle") return "ROLL";
+  if (sl === "allaman") return "ALLA";
+  if (sl === "morges") return "MORG";
+  if (sl === "renens vd" || sl === "renens") return "RENE";
+  if (sl === "lausanne") return "LAUS";
+  if (sl === "vevey") return "VEVE";
+  if (sl === "montreux") return "MONT";
+  if (sl === "villeneuve" || sl === "villeneuve vd") return "VILL";
+  if (sl === "aigle") return "AIGL";
+  if (sl === "bex") return "BEX";
+  if (sl === "st-maurice") return "STMA";
+  if (s.length <= 14 && (sl.includes("murten") || sl.includes("morat"))) return "MORA";
+  if (sl === "avenches") return "AVEN";
+  if (sl === "payerne") return "PAYE";
+  if (sl === "estavayer-le-lac") return "ESTA";
+  if (sl === "kerzers") return "KERZ";
+  if (sl === "ins") return "INS";
+  if (s.length <= 11 && sl.includes("neuch")) return "NEUC";
+  if (sl === "grandson") return "GRAN";
+  if (sl === "yverdon-les-bains") return "YVER";
+  if (sl === "bern") return "HORS";
+  return null;
+}
+
+function getPathLedsJs(ligne, codeA, codeB) {
+  let leds = getOrderedSegmentLedsJs(codeA, codeB);
+  if (leds.length > 0) return leds;
+
+  for (const ch of LINE_CHAINS) {
+    if (ch.ligne !== ligne) continue;
+    const posA = ch.gares.indexOf(codeA);
+    const posB = ch.gares.indexOf(codeB);
+    if (posA < 0 || posB < 0 || posA === posB) continue;
+    const step = posB > posA ? 1 : -1;
+    const out = [];
+    for (let p = posA; p !== posB; p += step) {
+      const u = ch.gares[p];
+      const v = ch.gares[p + step];
+      out.push(...getOrderedSegmentLedsJs(u, v));
+      if (p + step !== posB) {
+        const gv = gares.find(g => g.code === v && g.pivot);
+        if (gv) out.push({ bus: gv.bus, index: gv.index });
+      }
+    }
+    return out;
+  }
+  return [];
+}
+
+let liveTripsMap = new Map(); // key = "LIGNE|tripName" -> { ligne, tripName, to, stops:[{code,arrival,departure,delayMin}], firstTime, lastTime }
+
+function mergeLiveTripJs(trip) {
+  if (!trip.stops || trip.stops.length === 0) return;
+  const key = `${trip.ligne}|${trip.tripName}`;
+  const cur = liveTripsMap.get(key);
+  if (!cur || Math.abs(cur.firstTime - trip.firstTime) >= 5400) {
+    liveTripsMap.set(key, trip);
+    return;
+  }
+  const existingByCode = new Map();
+  for (const st of cur.stops) existingByCode.set(st.code, st);
+
+  const mergedStops = [];
+  const firstNewCode = trip.stops[0].code;
+  for (const st of cur.stops) {
+    if (st.code === firstNewCode) break;
+    const tCur = st.departure || st.arrival;
+    if (tCur < trip.firstTime) mergedStops.push(st);
+  }
+  for (const rawSt of trip.stops) {
+    const prev = existingByCode.get(rawSt.code);
+    // Préserve l'heure d'arrivée réelle déjà connue si passList[0] a arrival=0 (évite tout saut/disparition)
+    const st = {
+      code: rawSt.code,
+      arrival: rawSt.arrival || (prev ? prev.arrival : 0),
+      departure: rawSt.departure || (prev ? prev.departure : 0),
+      delayMin: rawSt.delayMin
+    };
+    if (mergedStops.length > 0 && mergedStops[mergedStops.length - 1].code === st.code) {
+      mergedStops[mergedStops.length - 1] = st;
+    } else {
+      mergedStops.push(st);
+    }
+  }
+  if (mergedStops.length > 0) {
+    const f = mergedStops[0];
+    const l = mergedStops[mergedStops.length - 1];
+    liveTripsMap.set(key, {
+      ligne: trip.ligne,
+      tripName: trip.tripName,
+      to: trip.to || cur.to,
+      stops: mergedStops,
+      firstTime: f.arrival || f.departure,
+      lastTime: l.departure || l.arrival
+    });
+  }
+}
+
+function getTargetedPollGaresJs() {
+  const codes = new Set();
+  if (activeLiveFilters.size === 0 || activeLiveFilters.size === LINE_CODES.length) {
+    // 13 gares pivots stratégiques couvrant les 14 lignes
+    ["LAUS","RENE","NYON","VEVE","STMA","YVER","VALL","PALE","PAYE","KERZ","NEUC","FRIB","MORG"].forEach(c => codes.add(c));
+  } else {
+    for (const lg of activeLiveFilters) {
+      (LINE_POLL_PIVOTS[lg] || []).forEach(c => codes.add(c));
+    }
+  }
+  return gares.filter(g => g.pivot && g.api && codes.has(g.code));
+}
+
+async function fetchRealLifeTrains(fromAutoPoll = false) {
+  if (liveFetchInProgress) return;
+  liveFetchInProgress = true;
   const badge = document.getElementById("liveLastUpdate");
-  badge.textContent = "Interrogation de transport.opendata.ch...";
+  const targetGares = getTargetedPollGaresJs();
+  badge.textContent = `Interrogation ciblée (${targetGares.length} gares pivots, passList)...`;
   badge.className = "badge warn";
 
-  const activeGares = gares.filter(g => g.pivot && g.api);
-  liveBoardsByGare = {};
+  const now = Math.floor(Date.now() / 1000);
+  // Purge des courses expirées
+  for (const [k, tr] of liveTripsMap.entries()) {
+    if (tr.lastTime + 180 < now) liveTripsMap.delete(k);
+  }
 
-  await Promise.all(activeGares.map(async g => {
-    const url = `https://transport.opendata.ch/v1/stationboard?station=${encodeURIComponent(g.api)}&limit=20`
-      + `&fields[]=stationboard/category&fields[]=stationboard/number&fields[]=stationboard/to`
-      + `&fields[]=stationboard/stop/departure&fields[]=stationboard/stop/delay`;
+  // Lookback adaptatif : 10 min dans les grands nœuds chargés (évite que limit=30 coupe avant `now`),
+  // 25 min ailleurs pour couvrir les longs tronçons dès le premier rafraîchissement.
+  const pad2 = n => String(n).padStart(2, "0");
+  const fmtDtPast = (mins) => {
+    const d = new Date(Date.now() - mins * 60 * 1000);
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  };
+  const BUSY_HUB_CODES = new Set(["LAUS","RENE","MORG","VEVE","NYON","FRIB","NEUC"]);
+
+  await Promise.all(targetGares.map(async g => {
+    const dtParam = fmtDtPast(BUSY_HUB_CODES.has(g.code) ? 10 : 25);
+    const url = `https://transport.opendata.ch/v1/stationboard?station=${encodeURIComponent(g.api)}&limit=30`
+      + `&datetime=${encodeURIComponent(dtParam)}`
+      + `&transportations[]=train`
+      + `&fields[]=stationboard/name&fields[]=stationboard/category&fields[]=stationboard/number&fields[]=stationboard/to`
+      + `&fields[]=stationboard/stop/departure&fields[]=stationboard/stop/delay`
+      + `&fields[]=stationboard/passList`;
     try {
       const r = await fetch(url);
       const j = await r.json();
       const entries = [];
       for (const e of (j.stationboard || [])) {
-        const lg = resolveLineJs(e.category, e.number, g.api, e.to);
-        if (!lg || !e.stop || !e.stop.departure) continue;
-        const sched = Math.floor(new Date(e.stop.departure).getTime() / 1000);
-        const delay = e.stop.delay || 0;
-        entries.push({
-          ligne: lg,
-          to: e.to || "",
-          scheduled: sched,
-          realtime: sched + delay * 60,
-          delayMin: delay
-        });
+        const lg = resolveLineJs(e.category, e.number);
+        if (!lg || !isGareOnLineJs(lg, g.code)) continue;
+        const baseDelay = (e.stop && e.stop.delay) ? e.stop.delay : 0;
+        const stopDep = (e.stop && e.stop.departure) ? Math.floor(new Date(e.stop.departure).getTime() / 1000) : 0;
+        if (stopDep > 0 && (stopDep + baseDelay * 60) >= now - 60) {
+          entries.push({
+            ligne: lg,
+            to: e.to || "",
+            scheduled: stopDep,
+            realtime: stopDep + baseDelay * 60,
+            delayMin: baseDelay
+          });
+        }
+
+        const stops = [];
+        const rawPassList = e.passList || [];
+        for (let pi = 0; pi < rawPassList.length; pi++) {
+          const p = rawPassList[pi];
+          const code = matchPassStationCodeJs(p.station && p.station.name);
+          if (!code || !isGareOnLineJs(lg, code)) continue;
+          if (stops.length > 0 && stops[stops.length - 1].code === code) continue;
+          const d = (p.delay !== null && p.delay !== undefined) ? p.delay : baseDelay;
+          // Sur passList[0], transport.opendata.ch met parfois l'heure serveur courante dans arrival :
+          // on ignore toujours arrival sur le 1er arrêt (et si l'arrêt à quai dépasse 15 min).
+          const arrIso = (pi === 0) ? null : ((p.prognosis && p.prognosis.arrival) ? p.prognosis.arrival : p.arrival);
+          const depIso = (p.prognosis && p.prognosis.departure) ? p.prognosis.departure : p.departure;
+          let arr = arrIso ? Math.floor(new Date(arrIso).getTime() / 1000) : 0;
+          let dep = depIso ? Math.floor(new Date(depIso).getTime() / 1000) : 0;
+          if (arr > 0 && !(p.prognosis && p.prognosis.arrival)) arr += d * 60;
+          if (dep > 0 && !(p.prognosis && p.prognosis.departure)) dep += d * 60;
+          if (arr > 0 && dep > 0 && (dep - arr > 900 || arr > dep + 120)) arr = 0;
+          if (arr === 0 && dep === 0) continue;
+          stops.push({ code, arrival: arr, departure: dep, delayMin: d });
+        }
+        if (stops.length === 0 && stopDep > 0) {
+          stops.push({ code: g.code, arrival: 0, departure: stopDep + baseDelay * 60, delayMin: baseDelay });
+        }
+        if (stops.length > 0) {
+          // Garantit des horaires strictement croissants le long de la passList
+          // (propage le retard de stA si stB n'a pas encore reçu la mise à jour de retard).
+          for (let s = 1; s < stops.length; s++) {
+            const prevT = stops[s - 1].departure || stops[s - 1].arrival;
+            const prevD = stops[s - 1].delayMin || 0;
+            const cur = stops[s];
+            if (cur.arrival > 0 && cur.arrival <= prevT) {
+              if ((cur.delayMin || 0) < prevD) {
+                const diffSec = (prevD - (cur.delayMin || 0)) * 60;
+                cur.arrival += diffSec;
+                if (cur.departure > 0) cur.departure += diffSec;
+                cur.delayMin = prevD;
+              }
+              if (cur.arrival <= prevT) cur.arrival = prevT + 60;
+            }
+            if (cur.departure > 0 && cur.arrival > 0 && cur.departure < cur.arrival) {
+              cur.departure = cur.arrival;
+            }
+            if (cur.departure > 0 && cur.departure <= prevT) {
+              cur.departure = prevT + 60;
+            }
+          }
+          const f = stops[0];
+          const l = stops[stops.length - 1];
+          mergeLiveTripJs({
+            ligne: lg,
+            tripName: e.name || `${e.category || ""}${e.number || ""}`,
+            to: e.to || "",
+            stops,
+            firstTime: f.arrival || f.departure,
+            lastTime: l.departure || l.arrival
+          });
+        }
       }
       liveBoardsByGare[g.code] = entries;
     } catch (err) {
-      liveBoardsByGare[g.code] = [];
+      // conserve le cache existant en cas d'erreur réseau transitoire
     }
   }));
 
   recomputeRealLifePositions();
   renderLiveStationsTable();
-  badge.textContent = "Mis à jour à " + new Date().toLocaleTimeString() + ` (${computedLiveTrains.length} trains actifs)`;
+  const filtered = getFilteredLiveTrains();
+  badge.textContent = "Mis à jour à " + new Date().toLocaleTimeString() + ` (${filtered.length}/${computedLiveTrains.length} trains, ${targetGares.length} gares)`;
   badge.className = "badge ok";
+
+  if (fromAutoPoll && document.getElementById("autoProjectEnabled").checked && connMode !== "none") {
+    await projectAllLiveTrainsToBoard();
+  }
+  liveFetchInProgress = false;
 }
 
 function recomputeRealLifePositions() {
@@ -1052,80 +1616,61 @@ function recomputeRealLifePositions() {
     trains.push(t);
   };
 
-  // 1. Trains à quai
-  for (const g of gares) {
-    if (!g.pivot) continue;
-    for (const e of (liveBoardsByGare[g.code] || [])) {
-      const dt = e.realtime - now;
-      if (dt >= -winSec && dt <= winSec) {
-        pushTrain({
-          ligne: e.ligne,
-          where: `En gare de ${g.code} (${g.api})`,
-          to: e.to,
-          tA: e.realtime,
-          tB: e.realtime,
-          delayMin: e.delayMin,
-          pct: 100,
-          led: { bus: g.bus, index: g.index }
-        });
+  for (const tr of liveTripsMap.values()) {
+    if (!tr.stops || tr.stops.length === 0) continue;
+    if (now + winSec < tr.firstTime || now > tr.lastTime + winSec) continue;
+
+    for (let s = 0; s < tr.stops.length; s++) {
+      const stA = tr.stops[s];
+      const tArrA = stA.arrival || stA.departure;
+      const tDepA = stA.departure || stA.arrival;
+      const tIn = Math.max(0, tArrA - winSec);
+      const tOut = tDepA + winSec;
+
+      // 1) Train à quai
+      if (now >= tIn && now <= tOut) {
+        const gA = gares.find(g => g.code === stA.code && g.pivot);
+        if (gA) {
+          pushTrain({
+            ligne: tr.ligne,
+            where: `En gare de ${gA.code} (${gA.api}) [${tr.tripName}]`,
+            to: tr.to,
+            tA: tArrA,
+            tB: tDepA,
+            delayMin: stA.delayMin,
+            pct: 100,
+            led: { bus: gA.bus, index: gA.index }
+          });
+        }
+        break;
       }
-    }
-  }
 
-  // 2. Trains en circulation entre gareA et gareB
-  for (const ch of LINE_CHAINS) {
-    const lg = ch.ligne;
-    for (let s = 0; s + 1 < ch.gares.length; s++) {
-      for (let dir = 0; dir < 2; dir++) {
-        const posA = dir === 0 ? s : s + 1;
-        const posB = dir === 0 ? s + 1 : s;
-        const codeA = ch.gares[posA];
-        const codeB = ch.gares[posB];
-        const segLeds = getOrderedSegmentLedsJs(codeA, codeB);
-        if (segLeds.length === 0) continue;
-
-        const travelSec = getTravelSec(codeA, codeB);
-        for (const eB of (liveBoardsByGare[codeB] || [])) {
-          if (eB.ligne !== lg) continue;
-          const dtB = eB.realtime - now;
-          if (dtB <= winSec || dtB > travelSec + 60) continue;
-
-          const destCode = matchDestCodeJs(eB.to);
-          const destIdx = destCode ? ch.gares.indexOf(destCode) : -1;
-          if (destIdx >= 0) {
-            if (dir === 0 && destIdx < posB) continue;
-            if (dir === 1 && destIdx > posB) continue;
-          }
-
-          let tA = eB.realtime - travelSec;
-          let blocked = false;
-          for (const eA of (liveBoardsByGare[codeA] || [])) {
-            if (eA.ligne !== lg) continue;
-            const diff = eB.realtime - eA.realtime;
-            if (diff > 30 && diff <= travelSec + 300) {
-              if (eA.realtime > now - 15) blocked = true;
-              else tA = eA.realtime;
-              break;
-            }
-          }
-          if (blocked) continue;
-
-          const total = (eB.realtime - winSec) - tA;
-          const elapsed = now - tA;
-          if (total > 0 && elapsed >= 0 && elapsed < total) {
-            const idx = Math.min(segLeds.length - 1, Math.floor((elapsed * segLeds.length) / total));
-            const pct = Math.round((elapsed * 100) / total);
+      // 2) Train en circulation entre stA (départ réel) et stB (arrivée réelle)
+      if (s + 1 < tr.stops.length) {
+        const stB = tr.stops[s + 1];
+        const tArrB = stB.arrival || stB.departure;
+        if (tDepA > 0 && tArrB > tDepA && now > tOut && now + winSec < tArrB) {
+          const pathLeds = getPathLedsJs(tr.ligne, stA.code, stB.code);
+          if (pathLeds.length > 0) {
+            let startT = tOut;
+            let endT = tArrB - winSec;
+            if (endT <= startT) { startT = tDepA; endT = tArrB; }
+            const total = endT - startT;
+            const elapsed = Math.max(0, now - startT);
+            const idx = Math.min(pathLeds.length - 1, Math.floor((elapsed * pathLeds.length) / total));
+            const pct = Math.min(100, Math.round((elapsed * 100) / total));
             pushTrain({
-              ligne: lg,
-              where: `${codeA} → ${codeB} (LED ${idx + 1}/${segLeds.length})`,
-              to: eB.to,
-              tA,
-              tB: eB.realtime,
-              delayMin: eB.delayMin,
+              ligne: tr.ligne,
+              where: `${stA.code} → ${stB.code} (LED ${idx + 1}/${pathLeds.length}) [${tr.tripName}]`,
+              to: tr.to,
+              tA: tDepA,
+              tB: tArrB,
+              delayMin: stB.delayMin,
               pct,
-              led: segLeds[idx]
+              led: pathLeds[idx]
             });
           }
+          break;
         }
       }
     }
@@ -1142,11 +1687,19 @@ function fmtTimeSec(epoch) {
 function renderLiveTrainsTable() {
   const tbody = document.getElementById("liveTrainsBody");
   tbody.innerHTML = "";
-  if (computedLiveTrains.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--muted)">Aucun train RER détecté en circulation à cet instant.</td></tr>`;
+  const filtered = getFilteredLiveTrains();
+  updateLiveFilterCounter();
+
+  if (filtered.length === 0) {
+    const msg = computedLiveTrains.length === 0
+      ? "Aucun train RER détecté en circulation à cet instant."
+      : "Aucun train ne correspond au filtre sélectionné.";
+    tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--muted)">${msg}</td></tr>`;
+    if (typeof renderSimMap === "function") renderSimMap();
     return;
   }
-  computedLiveTrains.forEach((t, i) => {
+  filtered.forEach((t) => {
+    const origIdx = computedLiveTrains.indexOf(t);
     const c = getColorObj(t.ligne);
     const hex = rgbToHex(c.r1, c.g1, c.b1);
     const blinkCls = t.delayMin >= 5 ? "blink-5" : (t.delayMin >= 3 ? "blink-3" : (t.delayMin >= 1 ? "blink-1" : ""));
@@ -1163,10 +1716,11 @@ function renderLiveTrainsTable() {
         <span>${t.pct}%</span>
       </td>
       <td><code>Bus ${t.led.bus} | LED #${t.led.index}</code></td>
-      <td><button class="primary" onclick="highlightSingleTrainOnBoard(${i})">Localiser sur PCB</button></td>
+      <td><button class="primary" onclick="highlightSingleTrainOnBoard(${origIdx})">Localiser sur PCB</button></td>
     `;
     tbody.appendChild(tr);
   });
+  if (typeof renderSimMap === "function") renderSimMap();
 }
 
 function renderLiveStationsTable() {
@@ -1210,14 +1764,72 @@ async function highlightSingleTrainOnBoard(idx) {
   await sendCmd(`PIXEL ${t.led.bus} ${t.led.index} ${c.r1} ${c.g1} ${c.b1}`);
 }
 
-async function projectAllLiveTrainsToBoard() {
+let prevProjectedLeds = new Map(); // "bus:index" -> "r,g,b" (mise à jour différentielle sans flash noir)
+
+async function projectAllLiveTrainsToBoard(forceFull = false) {
   if (computedLiveTrains.length === 0) {
     await fetchRealLifeTrains();
   }
-  await sendCmd("CLEARLEDS");
-  for (const t of computedLiveTrains) {
-    const c = getColorObj(t.ligne);
-    await sendCmd(`PIXEL ${t.led.bus} ${t.led.index} ${c.r1} ${c.g1} ${c.b1}`);
+  const toProject = getFilteredLiveTrains();
+  const colorMode = (document.getElementById("simColorModeSelect") && document.getElementById("simColorModeSelect").value) || "delay";
+
+  const nextLeds = new Map();
+  for (const t of toProject) {
+    const key = `${t.led.bus}:${t.led.index}`;
+    let r, g, b;
+    if (colorMode === "delay") {
+      const rgb = hexToRgb(delayToHexJs(t.delayMin));
+      r = rgb.r; g = rgb.g; b = rgb.b;
+    } else {
+      const c = getColorObj(t.ligne);
+      r = c.r1; g = c.g1; b = c.b1;
+    }
+    nextLeds.set(key, `${r} ${g} ${b}`);
+  }
+
+  const cmds = [];
+  if (forceFull || prevProjectedLeds.size === 0) {
+    cmds.push("CLEARLEDS");
+    for (const [key, rgbStr] of nextLeds.entries()) {
+      const [bus, idx] = key.split(":");
+      cmds.push(`PIXEL ${bus} ${idx} ${rgbStr}`);
+    }
+  } else {
+    // Mise à jour différentielle : n'éteint que les LEDs libérées, n'allume que les nouvelles / modifiées
+    for (const key of prevProjectedLeds.keys()) {
+      if (!nextLeds.has(key)) {
+        const [bus, idx] = key.split(":");
+        cmds.push(`PIXEL ${bus} ${idx} 0 0 0`);
+      }
+    }
+    for (const [key, rgbStr] of nextLeds.entries()) {
+      if (prevProjectedLeds.get(key) !== rgbStr) {
+        const [bus, idx] = key.split(":");
+        cmds.push(`PIXEL ${bus} ${idx} ${rgbStr}`);
+      }
+    }
+  }
+
+  prevProjectedLeds = nextLeds;
+  if (cmds.length === 0) return;
+
+  if (connMode === "http" && espIp) {
+    try {
+      logConsole(`> Projection différentielle (${cmds.length} cmd, ${toProject.length} trains) via HTTP`);
+      await fetch(`http://${espIp}/api/cmd`, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain" },
+        body: cmds.join("\n")
+      });
+    } catch (e) {
+      logConsole("Erreur projection HTTP: " + e.message);
+    }
+  } else {
+    // En USB WebSerial, cadencer à 25 ms par commande pour ne jamais saturer le buffer RX USB CDC (256 o)
+    for (const cmd of cmds) {
+      await sendCmd(cmd);
+      await new Promise(r => setTimeout(r, 25));
+    }
   }
 }
 
@@ -1247,56 +1859,260 @@ function initSelectOptions() {
   }
 }
 
+let traceReverse = false;
+let traceSteps = []; // [{ type:"GARE"|"RAIL", bus, index, label, amont, aval }]
+let traceCurIdx = -1;
+
+function populateRemapSegments() {
+  const code = document.getElementById("remapLineSelect").value || "R1";
+  const segSel = document.getElementById("remapSegmentSelect");
+  if (!segSel) return;
+  const prev = segSel.value;
+  segSel.innerHTML = `<option value="ALL">Toute la ligne (ordre firmware)</option>`;
+  const chains = LINE_CHAINS.filter(ch => ch.ligne === code);
+  const seenSeg = new Set();
+  for (const ch of chains) {
+    for (let s = 0; s + 1 < ch.gares.length; s++) {
+      const a = ch.gares[s];
+      const b = ch.gares[s + 1];
+      const key = `${a}-${b}`;
+      if (seenSeg.has(key)) continue;
+      seenSeg.add(key);
+      const leds = getOrderedSegmentLedsJs(a, b);
+      segSel.innerHTML += `<option value="${key}">${a} → ${b} (${leds.length} LEDs)</option>`;
+    }
+  }
+  if ([...segSel.options].some(o => o.value === prev)) {
+    segSel.value = prev;
+  } else {
+    segSel.value = "ALL";
+  }
+}
+
+function buildOrderedTraceSteps() {
+  const code = document.getElementById("remapLineSelect").value || "R1";
+  const segVal = (document.getElementById("remapSegmentSelect") && document.getElementById("remapSegmentSelect").value) || "ALL";
+  const steps = [];
+
+  const pushGare = (gCode, segLabel) => {
+    const g = gares.find(x => x.code === gCode && x.pivot);
+    if (!g) return;
+    if (steps.length > 0 && steps[steps.length - 1].bus === g.bus && steps[steps.length - 1].index === g.index) return;
+    steps.push({ type: "GARE", bus: g.bus, index: g.index, label: `GARE ${g.code} (${g.api})`, amont: g.code, aval: g.code, seg: segLabel });
+  };
+
+  if (segVal !== "ALL" && segVal.includes("-")) {
+    const [a, b] = segVal.split("-");
+    const from = traceReverse ? b : a;
+    const to = traceReverse ? a : b;
+    pushGare(from, `${from} → ${to}`);
+    const leds = getOrderedSegmentLedsJs(from, to);
+    leds.forEach((l, idx) => {
+      steps.push({ type: "RAIL", bus: l.bus, index: l.index, label: `${from} → ${to} (#${idx + 1}/${leds.length})`, amont: from, aval: to, seg: `${from} → ${to}` });
+    });
+    pushGare(to, `${from} → ${to}`);
+  } else {
+    const chains = LINE_CHAINS.filter(ch => ch.ligne === code);
+    for (const ch of chains) {
+      const seq = traceReverse ? [...ch.gares].reverse() : ch.gares;
+      for (let s = 0; s + 1 < seq.length; s++) {
+        const a = seq[s];
+        const b = seq[s + 1];
+        pushGare(a, `${a} → ${b}`);
+        const leds = getOrderedSegmentLedsJs(a, b);
+        leds.forEach((l, idx) => {
+          steps.push({ type: "RAIL", bus: l.bus, index: l.index, label: `${a} → ${b} (#${idx + 1}/${leds.length})`, amont: a, aval: b, seg: `${a} → ${b}` });
+        });
+        pushGare(b, `${a} → ${b}`);
+      }
+    }
+  }
+  return steps;
+}
+
+function onRemapLineChanged() {
+  stopLineAnimation();
+  populateRemapSegments();
+  renderRemapView();
+}
+
+function onRemapSegmentChanged() {
+  stopLineAnimation();
+  renderRemapView();
+}
+
+function toggleTraceDirection() {
+  traceReverse = !traceReverse;
+  const btn = document.getElementById("btnAnimDir");
+  if (btn) btn.textContent = traceReverse ? "Sens : Retour ←" : "Sens : Aller →";
+  stopLineAnimation();
+  renderRemapView();
+}
+
 function renderRemapView() {
+  populateRemapSegments();
+  traceSteps = buildOrderedTraceSteps();
+  traceCurIdx = -1;
+
   const code = document.getElementById("remapLineSelect").value || "R1";
   const c = getColorObj(code);
   const hex = rgbToHex(c.r1, c.g1, c.b1);
-  const leds = troncons.filter(t => t.lignes.some(l => l.code === code));
+  const railCount = traceSteps.filter(s => s.type === "RAIL").length;
+  const gareCount = traceSteps.filter(s => s.type === "GARE").length;
 
-  let html = `<div style="margin-bottom:10px"><span class="line-pill" style="background:${hex}">${code}</span> <b>${leds.length} LEDs de voie</b> associées à cette ligne :</div>`;
-  html += `<table><thead><tr><th>LED Physique</th><th>Gare Amont</th><th>Gare Aval</th><th>Actions</th></tr></thead><tbody>`;
-  leds.forEach(t => {
-    const l = t.lignes.find(x => x.code === code);
-    html += `<tr>
-      <td><code>Bus ${t.bus} | LED #${t.index}</code></td>
-      <td><b>${l.amont}</b></td>
-      <td><b>${l.aval}</b></td>
-      <td>
-        <button onclick="selectLed(${t.bus}, ${t.index})">Éditer</button>
-        <button class="danger" onclick="removeLineFromLed(${t.bus}, ${t.index}, '${code}')">Retirer ${code}</button>
+  let html = `<div style="margin-bottom:10px"><span class="line-pill" style="background:${hex}">${code}</span> <b>${traceSteps.length} étapes ordonnées</b> (${gareCount} gares + ${railCount} LEDs de rail) :</div>`;
+  html += `<table><thead><tr><th>Ordre</th><th>Type</th><th>Tronçon / Gare</th><th>LED Physique</th><th>Actions</th></tr></thead><tbody>`;
+  traceSteps.forEach((st, idx) => {
+    const isGare = st.type === "GARE";
+    const typeBadge = isGare
+      ? `<span class="badge warn">GARE</span>`
+      : `<span class="badge" style="border-color:${hex};color:${hex}">RAIL</span>`;
+    html += `<tr id="traceRow_${idx}" style="cursor:pointer" onclick="jumpToTraceStep(${idx})">
+      <td><b>#${idx + 1}</b></td>
+      <td>${typeBadge}</td>
+      <td>${st.label}</td>
+      <td><code>Bus ${st.bus} | LED #${st.index}</code></td>
+      <td onclick="event.stopPropagation()">
+        <button onclick="selectLed(${st.bus}, ${st.index})">Éditer</button>
+        ${isGare ? "" : `<button class="danger" onclick="removeLineFromLed(${st.bus}, ${st.index}, '${code}')">Retirer</button>`}
       </td>
     </tr>`;
   });
   html += `</tbody></table>`;
   document.getElementById("lineSegmentsSummary").innerHTML = html;
+
+  const banner = document.getElementById("traceStatusBanner");
+  if (banner) {
+    banner.textContent = `Prêt (${traceSteps.length} étapes) — cliquez sur « ▶ Animer LED par LED » ou « Suiv. ▶ »`;
+    banner.className = "badge";
+  }
+}
+
+async function lightTraceStep(idx, keepTrail) {
+  if (idx < 0 || idx >= traceSteps.length) return;
+  const code = document.getElementById("remapLineSelect").value || "R1";
+  const c = getColorObj(code);
+  const st = traceSteps[idx];
+
+  // Surlignage dans le tableau
+  if (traceCurIdx >= 0) {
+    const oldRow = document.getElementById(`traceRow_${traceCurIdx}`);
+    if (oldRow) oldRow.style.background = "";
+  }
+  traceCurIdx = idx;
+  const newRow = document.getElementById(`traceRow_${idx}`);
+  if (newRow) {
+    newRow.style.background = "rgba(56,189,248,0.18)";
+    newRow.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+
+  const banner = document.getElementById("traceStatusBanner");
+  if (banner) {
+    banner.textContent = `Étape ${idx + 1}/${traceSteps.length} — ${st.label} — Bus ${st.bus} | LED #${st.index}`;
+    banner.className = "badge ok";
+  }
+
+  if (!keepTrail || idx === 0) {
+    await sendCmd("CLEARLEDS");
+    if (connMode === "usb") await new Promise(r => setTimeout(r, 15));
+  }
+  if (st.type === "GARE") {
+    await sendCmd(`PIXEL ${st.bus} ${st.index} 255 255 255`);
+  } else {
+    await sendCmd(`PIXEL ${st.bus} ${st.index} ${c.r1} ${c.g1} ${c.b1}`);
+  }
+}
+
+async function jumpToTraceStep(idx) {
+  stopLineAnimation();
+  const keepTrail = document.getElementById("animKeepTrail").checked;
+  if (keepTrail) {
+    // Re-projette de 0 jusqu'à idx pour voir toute la traînée jusqu'à cette LED
+    await sendCmd("CLEARLEDS");
+    const code = document.getElementById("remapLineSelect").value || "R1";
+    const c = getColorObj(code);
+    for (let i = 0; i <= idx; i++) {
+      const s = traceSteps[i];
+      if (s.type === "GARE") await sendCmd(`PIXEL ${s.bus} ${s.index} 255 255 255`);
+      else await sendCmd(`PIXEL ${s.bus} ${s.index} ${c.r1} ${c.g1} ${c.b1}`);
+      if (connMode === "usb") await new Promise(r => setTimeout(r, 15));
+    }
+    if (traceCurIdx >= 0) {
+      const oldRow = document.getElementById(`traceRow_${traceCurIdx}`);
+      if (oldRow) oldRow.style.background = "";
+    }
+    traceCurIdx = idx;
+    const newRow = document.getElementById(`traceRow_${idx}`);
+    if (newRow) newRow.style.background = "rgba(56,189,248,0.18)";
+    const st = traceSteps[idx];
+    const banner = document.getElementById("traceStatusBanner");
+    if (banner) {
+      banner.textContent = `Étape ${idx + 1}/${traceSteps.length} — ${st.label} — Bus ${st.bus} | LED #${st.index}`;
+      banner.className = "badge ok";
+    }
+  } else {
+    await lightTraceStep(idx, false);
+  }
+}
+
+async function stepOrderedTrace(delta) {
+  stopLineAnimation();
+  if (traceSteps.length === 0) traceSteps = buildOrderedTraceSteps();
+  if (traceSteps.length === 0) return;
+  let next = (traceCurIdx < 0) ? (delta >= 0 ? 0 : traceSteps.length - 1) : (traceCurIdx + delta);
+  if (next < 0) next = traceSteps.length - 1;
+  if (next >= traceSteps.length) next = 0;
+  const keepTrail = document.getElementById("animKeepTrail").checked;
+  if (keepTrail && delta < 0) {
+    await jumpToTraceStep(next);
+  } else {
+    await lightTraceStep(next, keepTrail);
+  }
 }
 
 function previewSelectedLineOnBoard() {
+  stopLineAnimation();
   const code = document.getElementById("remapLineSelect").value;
   sendCmd(`REVIEW ${code}`);
+}
+
+function stopLineAnimation() {
+  const btn = document.getElementById("btnAnimLine");
+  if (animTimer) {
+    clearInterval(animTimer);
+    animTimer = null;
+  }
+  if (btn) btn.textContent = "▶ Animer LED par LED";
+}
+
+function restartAnimIfRunning() {
+  if (animTimer) {
+    stopLineAnimation();
+    toggleLineAnimation();
+  }
 }
 
 function toggleLineAnimation() {
   const btn = document.getElementById("btnAnimLine");
   if (animTimer) {
-    clearInterval(animTimer);
-    animTimer = null;
-    btn.textContent = "Animer un train de test LED par LED";
+    stopLineAnimation();
     return;
   }
-  const code = document.getElementById("remapLineSelect").value;
-  const c = getColorObj(code);
-  const leds = troncons.filter(t => t.lignes.some(l => l.code === code));
-  if (leds.length === 0) return;
+  if (traceSteps.length === 0) traceSteps = buildOrderedTraceSteps();
+  if (traceSteps.length === 0) return;
 
-  let step = 0;
-  btn.textContent = "Arrêter l'animation de test";
-  animTimer = setInterval(async () => {
-    const t = leds[step % leds.length];
-    await sendCmd("CLEARLEDS");
-    await sendCmd(`PIXEL ${t.bus} ${t.index} ${c.r1} ${c.g1} ${c.b1}`);
-    step++;
-  }, 260);
+  const speed = Math.max(60, parseInt(document.getElementById("animSpeedMs").value) || 300);
+  btn.textContent = "⏸ Pause animation";
+
+  let step = (traceCurIdx >= 0 && traceCurIdx + 1 < traceSteps.length) ? traceCurIdx + 1 : 0;
+  lightTraceStep(step, document.getElementById("animKeepTrail").checked);
+  step = (step + 1) % traceSteps.length;
+
+  animTimer = setInterval(() => {
+    const keepTrail = document.getElementById("animKeepTrail").checked;
+    lightTraceStep(step, keepTrail);
+    step = (step + 1) % traceSteps.length;
+  }, speed);
 }
 
 function renderBusMatrix() {
@@ -1372,7 +2188,7 @@ async function addOrUpdateLineOnSelectedLed() {
   if (existing) {
     existing.amont = amont;
     existing.aval = aval;
-  } else if (t.lignes.length < 4) {
+  } else if (t.lignes.length < 8) {
     t.lignes.push({ code, amont, aval });
   }
   await sendCmd(`GOTO ${selectedBus} ${selectedLedIdx}`);
@@ -1500,8 +2316,443 @@ function openTab(id, btn) {
   btn.classList.add("active");
 }
 
+// =============================================================================
+// 8. ONGLET 0 : SIMULATEUR VISUEL SVG DE LA CARTE PCB (Gares + LEDs + Trains)
+// =============================================================================
+const SIM_GARE_POS = {
+  // Arc lémanique (bas)
+  NYON: { x: 70,  y: 515, dx: 0,  dy: 22 },
+  GLAN: { x: 140, y: 485, dx: 0,  dy: 22 },
+  ROLL: { x: 210, y: 455, dx: 0,  dy: 22 },
+  ALLA: { x: 280, y: 430, dx: 0,  dy: 22 },
+  MORG: { x: 360, y: 410, dx: 0,  dy: 22 },
+  RENE: { x: 455, y: 395, dx: -2, dy: 24 },
+  LAUS: { x: 545, y: 405, dx: 0,  dy: 24 },
+  VEVE: { x: 710, y: 445, dx: 0,  dy: 24 },
+  MONT: { x: 795, y: 475, dx: 0,  dy: 22 },
+  VILL: { x: 860, y: 505, dx: 0,  dy: 22 },
+  AIGL: { x: 930, y: 535, dx: 0,  dy: 22 },
+  BEX:  { x: 990, y: 560, dx: 0,  dy: 22 },
+  STMA: { x: 1045,y: 580, dx: 0,  dy: 22 },
+  // Vallée de Joux / Vallorbe
+  BRAS: { x: 105, y: 295, dx: 0,  dy: -16 },
+  VALL: { x: 260, y: 235, dx: 0,  dy: -16 },
+  // Pied du Jura
+  YVER: { x: 455, y: 195, dx: -30,dy: -12 },
+  GRAN: { x: 515, y: 145, dx: -26,dy: -12 },
+  NEUC: { x: 635, y: 75,  dx: 0,  dy: -16 },
+  // Broye / Fribourg / Seeland
+  PUID: { x: 640, y: 365, dx: 0,  dy: -15 },
+  PALE: { x: 720, y: 330, dx: 24, dy: 14 },
+  ROMO: { x: 835, y: 275, dx: 18, dy: 16 },
+  FRIB: { x: 950, y: 215, dx: 26, dy: 4 },
+  ESTA: { x: 615, y: 195, dx: 0,  dy: -16 },
+  PAYE: { x: 735, y: 200, dx: 0,  dy: -16 },
+  AVEN: { x: 805, y: 165, dx: 22, dy: 14 },
+  MORA: { x: 865, y: 130, dx: 22, dy: 14 },
+  KERZ: { x: 940, y: 95,  dx: 0,  dy: -16 },
+  INS:  { x: 800, y: 75,  dx: 0,  dy: -16 },
+  HORS: { x: 1050,y: 75,  dx: 0,  dy: -16 }
+};
+
+// Liste unique des tronçons physiques du PCB à dessiner (avec courbe optionnelle cx/cy)
+const SIM_SEGMENTS = [
+  { a:"BRAS", b:"VALL" },
+  { a:"VALL", b:"RENE", cx: 345, cy: 330 },
+  { a:"YVER", b:"RENE" },
+  { a:"GRAN", b:"YVER" },
+  { a:"NEUC", b:"GRAN" },
+  { a:"NYON", b:"GLAN" },
+  { a:"GLAN", b:"ROLL" },
+  { a:"ROLL", b:"ALLA" },
+  { a:"ALLA", b:"MORG" },
+  { a:"MORG", b:"RENE" },
+  { a:"RENE", b:"LAUS" },
+  { a:"LAUS", b:"VEVE" },
+  { a:"VEVE", b:"MONT" },
+  { a:"MONT", b:"VILL" },
+  { a:"VILL", b:"AIGL" },
+  { a:"AIGL", b:"BEX"  },
+  { a:"BEX",  b:"STMA" },
+  { a:"LAUS", b:"PUID" },
+  { a:"PUID", b:"VEVE" },
+  { a:"PUID", b:"PALE" },
+  { a:"PALE", b:"ROMO" },
+  { a:"ROMO", b:"FRIB" },
+  { a:"PALE", b:"PAYE" },
+  { a:"YVER", b:"ESTA" },
+  { a:"ESTA", b:"PAYE" },
+  { a:"YVER", b:"FRIB", cx: 700, cy: 265 },
+  { a:"PAYE", b:"AVEN" },
+  { a:"AVEN", b:"MORA" },
+  { a:"MORA", b:"KERZ" },
+  { a:"KERZ", b:"HORS" },
+  { a:"NEUC", b:"INS"  },
+  { a:"INS",  b:"KERZ" }
+];
+
+let esp32LiveData = null; // dernier @LIVEJSON@ reçu de l'ESP32
+
+function delayToHexJs(delayMin) {
+  if (delayMin >= 5) return "#ff0000";
+  if (delayMin >= 3) return "#ff4100";
+  if (delayMin >= 1) return "#ffb400";
+  return "#00e600";
+}
+
+function requestEsp32LiveState() {
+  if (connMode === "none") {
+    alert("Connectez d'abord la carte en USB (WebSerial) ou par IP (Wi-Fi).");
+    return;
+  }
+  sendCmd("LIVEJSON");
+}
+
+function handleEsp32LiveJson(obj) {
+  esp32LiveData = obj;
+  const badge = document.getElementById("simEspBadge");
+  if (badge) {
+    badge.textContent = `ESP32 : ${(obj.trips || []).length} courses en RAM (polls OK: ${obj.ok}, fail: ${obj.fail})`;
+    badge.className = "badge ok";
+  }
+  document.getElementById("simSourceSelect").value = "esp32";
+  renderSimMap();
+}
+
+function computeTrainsFromRawTrips(tripList, nowEpoch) {
+  const now = nowEpoch || Math.floor(Date.now() / 1000);
+  const winSec = parseInt(document.getElementById("cfg_stationWindowSec").value) || 35;
+  const trains = [];
+  const seenKey = new Set();
+
+  const pushTrain = (t) => {
+    const k = `${t.ligne}-${t.led.bus}-${t.led.index}`;
+    if (seenKey.has(k)) return;
+    seenKey.add(k);
+    trains.push(t);
+  };
+
+  for (const tr of (tripList || [])) {
+    if (!tr.stops || tr.stops.length === 0) continue;
+    if (now + winSec < tr.firstTime || now > tr.lastTime + winSec) continue;
+
+    for (let s = 0; s < tr.stops.length; s++) {
+      const stA = tr.stops[s];
+      const tArrA = stA.arrival || stA.departure;
+      const tDepA = stA.departure || stA.arrival;
+      const tIn = Math.max(0, tArrA - winSec);
+      const tOut = tDepA + winSec;
+
+      if (now >= tIn && now <= tOut) {
+        const gA = gares.find(g => g.code === stA.code && g.pivot);
+        if (gA) {
+          pushTrain({
+            ligne: tr.ligne,
+            where: `En gare de ${gA.code} [${tr.tripName}]`,
+            to: tr.to,
+            tA: tArrA,
+            tB: tDepA,
+            delayMin: stA.delayMin || 0,
+            pct: 100,
+            led: { bus: gA.bus, index: gA.index }
+          });
+        }
+        break;
+      }
+
+      if (s + 1 < tr.stops.length) {
+        const stB = tr.stops[s + 1];
+        const tArrB = stB.arrival || stB.departure;
+        if (tDepA > 0 && tArrB > tDepA && now > tOut && now + winSec < tArrB) {
+          const pathLeds = getPathLedsJs(tr.ligne, stA.code, stB.code);
+          if (pathLeds.length > 0) {
+            let startT = tOut;
+            let endT = tArrB - winSec;
+            if (endT <= startT) { startT = tDepA; endT = tArrB; }
+            const total = endT - startT;
+            const elapsed = Math.max(0, now - startT);
+            const idx = Math.min(pathLeds.length - 1, Math.floor((elapsed * pathLeds.length) / total));
+            const pct = Math.min(100, Math.round((elapsed * 100) / total));
+            pushTrain({
+              ligne: tr.ligne,
+              where: `${stA.code} → ${stB.code} (LED ${idx + 1}/${pathLeds.length}) [${tr.tripName}]`,
+              to: tr.to,
+              tA: tDepA,
+              tB: tArrB,
+              delayMin: stB.delayMin || 0,
+              pct,
+              led: pathLeds[idx]
+            });
+          }
+          break;
+        }
+      }
+    }
+  }
+  return trains;
+}
+
+function quadPoint(p0, p1, cx, cy, t) {
+  if (cx === undefined || cy === undefined) {
+    return { x: p0.x + (p1.x - p0.x) * t, y: p0.y + (p1.y - p0.y) * t };
+  }
+  const u = 1 - t;
+  return {
+    x: u * u * p0.x + 2 * u * t * cx + t * t * p1.x,
+    y: u * u * p0.y + 2 * u * t * cy + t * t * p1.y
+  };
+}
+
+function renderSimMap() {
+  const svg = document.getElementById("simSvg");
+  if (!svg) return;
+
+  const source = (document.getElementById("simSourceSelect") && document.getElementById("simSourceSelect").value) || "js";
+  const colorMode = (document.getElementById("simColorModeSelect") && document.getElementById("simColorModeSelect").value) || "delay";
+  const showIdx = document.getElementById("simShowLedIdx") && document.getElementById("simShowLedIdx").checked;
+
+  let activeTrains = [];
+  if (source === "esp32") {
+    activeTrains = esp32LiveData
+      ? computeTrainsFromRawTrips(esp32LiveData.trips, esp32LiveData.now).filter(t => activeLiveFilters.has(t.ligne))
+      : [];
+  } else {
+    activeTrains = getFilteredLiveTrains();
+  }
+
+  // Index des trains actifs par LED "bus:index"
+  const trainsByLed = new Map();
+  for (const t of activeTrains) {
+    const k = `${t.led.bus}:${t.led.index}`;
+    if (!trainsByLed.has(k)) trainsByLed.set(k, []);
+    trainsByLed.get(k).push(t);
+  }
+
+  const statsEl = document.getElementById("simStatsBadge");
+  if (statsEl) {
+    const srcLabel = source === "esp32" ? "ESP32 RAM" : "Simu API";
+    statsEl.textContent = `${srcLabel} : ${activeTrains.length} train(s) visible(s)`;
+    statsEl.className = "badge " + (activeTrains.length > 0 ? "ok" : "warn");
+  }
+
+  const ns = "http://www.w3.org/2000/svg";
+  svg.innerHTML = "";
+
+  // Définition du filtre de halo lumineux pour les LEDs allumées
+  const defs = document.createElementNS(ns, "defs");
+  defs.innerHTML = `
+    <filter id="ledGlow" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="3.2" result="blur"/>
+      <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  `;
+  svg.appendChild(defs);
+
+  // Lac Léman & Lac de Neuchâtel en filigrane très discret pour le repérage géographique
+  const lakes = document.createElementNS(ns, "g");
+  lakes.innerHTML = `
+    <path d="M 40,565 Q 240,465 460,445 Q 640,445 770,510 L 760,610 L 40,610 Z" fill="#0d1b34" opacity="0.55"/>
+    <text x="360" y="545" fill="#1e3a5f" font-size="18" font-weight="700" letter-spacing="4">LAC LÉMAN</text>
+    <path d="M 455,165 Q 525,115 615,85 Q 645,105 565,160 Z" fill="#0d1b34" opacity="0.5"/>
+  `;
+  svg.appendChild(lakes);
+
+  const gTracks = document.createElementNS(ns, "g");
+  const gRailLeds = document.createElementNS(ns, "g");
+  const gGares = document.createElementNS(ns, "g");
+  svg.appendChild(gTracks);
+  svg.appendChild(gRailLeds);
+  svg.appendChild(gGares);
+
+  const tip = document.getElementById("simTooltip");
+  const wrap = document.getElementById("simWrap");
+
+  const bindHover = (el, htmlFn, clickFn) => {
+    el.style.cursor = "pointer";
+    el.addEventListener("mouseenter", (ev) => {
+      tip.innerHTML = htmlFn();
+      tip.style.display = "block";
+      moveTip(ev);
+    });
+    el.addEventListener("mousemove", moveTip);
+    el.addEventListener("mouseleave", () => { tip.style.display = "none"; });
+    if (clickFn) el.addEventListener("click", clickFn);
+  };
+
+  const moveTip = (ev) => {
+    const rect = wrap.getBoundingClientRect();
+    let x = ev.clientX - rect.left + 14;
+    let y = ev.clientY - rect.top + 14;
+    if (x + 260 > rect.width) x = ev.clientX - rect.left - 270;
+    if (y + 120 > rect.height) y = ev.clientY - rect.top - 110;
+    tip.style.left = Math.max(6, x) + "px";
+    tip.style.top = Math.max(6, y) + "px";
+  };
+
+  // 1. Tracés et LEDs de rail
+  const drawnRailKeys = new Set();
+  for (const seg of SIM_SEGMENTS) {
+    const pA = SIM_GARE_POS[seg.a];
+    const pB = SIM_GARE_POS[seg.b];
+    if (!pA || !pB) continue;
+
+    // Trait de voie en arrière-plan
+    const path = document.createElementNS(ns, "path");
+    const d = (seg.cx !== undefined)
+      ? `M ${pA.x} ${pA.y} Q ${seg.cx} ${seg.cy} ${pB.x} ${pB.y}`
+      : `M ${pA.x} ${pA.y} L ${pB.x} ${pB.y}`;
+    path.setAttribute("d", d);
+    path.setAttribute("stroke", "#1e293b");
+    path.setAttribute("stroke-width", "4");
+    path.setAttribute("fill", "none");
+    path.setAttribute("stroke-linecap", "round");
+    gTracks.appendChild(path);
+
+    // LEDs physiques dans l'ordre exact du firmware
+    const leds = getOrderedSegmentLedsJs(seg.a, seg.b);
+    leds.forEach((led, idx) => {
+      const key = `${led.bus}:${led.index}`;
+      if (drawnRailKeys.has(key)) return;
+      drawnRailKeys.add(key);
+
+      const tFrac = (idx + 1) / (leds.length + 1);
+      const pt = quadPoint(pA, pB, seg.cx, seg.cy, tFrac);
+      const trList = trainsByLed.get(key) || [];
+      const trInfo = troncons.find(x => x.bus === led.bus && x.index === led.index);
+      const lineNames = trInfo ? trInfo.lignes.map(l => l.code) : [];
+      const hasFilteredLine = lineNames.some(c => activeLiveFilters.has(c));
+
+      let fill = hasFilteredLine ? "#283856" : "#131c2e";
+      let radius = 3.7;
+      let glow = false;
+
+      if (trList.length > 0) {
+        const t0 = trList[0];
+        if (colorMode === "delay") {
+          fill = delayToHexJs(t0.delayMin);
+        } else {
+          const col = getColorObj(t0.ligne);
+          fill = rgbToHex(col.r1, col.g1, col.b1);
+        }
+        radius = 6.2;
+        glow = true;
+      }
+
+      const circ = document.createElementNS(ns, "circle");
+      circ.setAttribute("cx", pt.x.toFixed(1));
+      circ.setAttribute("cy", pt.y.toFixed(1));
+      circ.setAttribute("r", radius);
+      circ.setAttribute("fill", fill);
+      if (glow) {
+        circ.setAttribute("stroke", "#ffffff");
+        circ.setAttribute("stroke-width", "1.3");
+        circ.setAttribute("filter", "url(#ledGlow)");
+      }
+      gRailLeds.appendChild(circ);
+
+      if (showIdx) {
+        const lbl = document.createElementNS(ns, "text");
+        lbl.setAttribute("x", pt.x.toFixed(1));
+        lbl.setAttribute("y", (pt.y - 6).toFixed(1));
+        lbl.setAttribute("fill", "#64748b");
+        lbl.setAttribute("font-size", "7.5");
+        lbl.setAttribute("text-anchor", "middle");
+        lbl.textContent = `${led.bus}:${led.index}`;
+        gRailLeds.appendChild(lbl);
+      }
+
+      bindHover(
+        circ,
+        () => {
+          let h = `<div><b>Rail ${seg.a} ↔ ${seg.b}</b> — <code>Bus ${led.bus} | LED #${led.index}</code></div>`;
+          if (lineNames.length) h += `<div style="color:var(--muted)">Lignes : ${lineNames.join(", ")}</div>`;
+          if (trList.length) {
+            h += `<hr style="border:0;border-top:1px solid #334155;margin:5px 0">`;
+            for (const tr of trList) {
+              h += `<div><b>${tr.ligne}</b> → ${tr.to}<br>${tr.where}<br>${fmtTimeSec(tr.tA)} → ${fmtTimeSec(tr.tB)} (<b>+${tr.delayMin} min</b>, ${tr.pct}%)</div>`;
+            }
+          }
+          return h;
+        },
+        () => {
+          const rgb = hexToRgb(trList.length ? fill : "#38bdf8");
+          sendCmd(`PIXEL ${led.bus} ${led.index} ${rgb.r} ${rgb.g} ${rgb.b}`);
+        }
+      );
+    });
+  }
+
+  // 2. Gares (THT)
+  for (const g of gares) {
+    const pos = SIM_GARE_POS[g.code];
+    if (!pos) continue;
+    const key = `${g.bus}:${g.index}`;
+    const trList = trainsByLed.get(key) || [];
+
+    let fill = g.pivot ? "#334155" : "#1e293b";
+    let stroke = g.pivot ? "#94a3b8" : "#475569";
+    let r = g.pivot ? 7.5 : 5;
+    let glow = false;
+
+    if (trList.length > 0) {
+      const t0 = trList[0];
+      if (colorMode === "delay") {
+        fill = delayToHexJs(t0.delayMin);
+      } else {
+        const col = getColorObj(t0.ligne);
+        fill = rgbToHex(col.r1, col.g1, col.b1);
+      }
+      stroke = "#ffffff";
+      r = 9.5;
+      glow = true;
+    }
+
+    const circ = document.createElementNS(ns, "circle");
+    circ.setAttribute("cx", pos.x);
+    circ.setAttribute("cy", pos.y);
+    circ.setAttribute("r", r);
+    circ.setAttribute("fill", fill);
+    circ.setAttribute("stroke", stroke);
+    circ.setAttribute("stroke-width", glow ? "2" : "1.5");
+    if (glow) circ.setAttribute("filter", "url(#ledGlow)");
+    gGares.appendChild(circ);
+
+    const txt = document.createElementNS(ns, "text");
+    txt.setAttribute("x", pos.x + pos.dx);
+    txt.setAttribute("y", pos.y + pos.dy);
+    txt.setAttribute("fill", trList.length ? "#ffffff" : "#cbd5e1");
+    txt.setAttribute("font-size", g.code === "LAUS" || g.code === "RENE" ? "12" : "10.5");
+    txt.setAttribute("font-weight", "700");
+    txt.setAttribute("text-anchor", "middle");
+    txt.textContent = g.code;
+    gGares.appendChild(txt);
+
+    bindHover(
+      circ,
+      () => {
+        let h = `<div><b>GARE ${g.code}</b> (${g.api || "hors PCB"}) — <code>Bus ${g.bus} | LED #${g.index}</code></div>`;
+        if (trList.length) {
+          h += `<hr style="border:0;border-top:1px solid #334155;margin:5px 0">`;
+          for (const tr of trList) {
+            h += `<div><b>${tr.ligne}</b> → ${tr.to}<br>${tr.where}<br>${fmtTimeSec(tr.tA)} → ${fmtTimeSec(tr.tB)} (<b>+${tr.delayMin} min</b>)</div>`;
+          }
+        } else {
+          h += `<div style="color:var(--muted)">Aucun train à quai actuellement</div>`;
+        }
+        return h;
+      },
+      () => {
+        const rgb = hexToRgb(trList.length ? fill : "#ffffff");
+        sendCmd(`PIXEL ${g.bus} ${g.index} ${rgb.r} ${rgb.g} ${rgb.b}`);
+      }
+    );
+  }
+}
+
 // Initialisation au chargement
 initSelectOptions();
+renderLiveFilterPills();
+renderSimMap();
 renderColorsTable();
 renderBusMatrix();
 renderRemapView();

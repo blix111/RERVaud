@@ -37,9 +37,11 @@ struct TronconLigne {
   uint8_t idxGareAval;
 };
 
+constexpr uint8_t MAX_LIGNES_PAR_TRONCON = 8;
+
 struct Troncon {
   LedRef led;
-  TronconLigne lignes[4];
+  TronconLigne lignes[MAX_LIGNES_PAR_TRONCON];
   uint8_t nbLignes;
 };
 

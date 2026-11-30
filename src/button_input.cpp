@@ -16,11 +16,50 @@ namespace {
     queueCount++;
   }
 
-  // --- Anti-rebond Encodeur rotatif avec verrouillage de cran ---
+  // --- Décodage quadrature complet de l'encodeur sur interruptions matérielles ---
+  // Table de Gray 16 états : index = (prevState << 2) | curState, state = (A << 1) | B.
+  // Les rebonds mécaniques s'annulent naturellement (+1 / -1) sans jamais inverser le sens.
+  DRAM_ATTR static const int8_t ENC_TRANSITION_TABLE[16] = {
+     0, -1, +1,  0,
+    +1,  0,  0, -1,
+    -1,  0,  0, +1,
+     0, +1, -1,  0
+  };
+  portMUX_TYPE encMux = portMUX_INITIALIZER_UNLOCKED;
+  volatile uint8_t isrEncState = 0x03;
+  volatile int8_t isrQuarterSteps = 0;
+  volatile int16_t isrDetentDelta = 0;
   int16_t encoderDelta = 0;
-  int lastA = HIGH;
-  uint32_t lastEncStepTime = 0;
-  bool encoderArmed = true;
+  int16_t navHeldEncoderDelta = 0;
+
+  void IRAM_ATTR encoderIsr() {
+    uint8_t curState = ((uint8_t)(digitalRead(PIN_ENCODER_A) ? 1 : 0) << 1) |
+                       (uint8_t)(digitalRead(PIN_ENCODER_B) ? 1 : 0);
+    portENTER_CRITICAL_ISR(&encMux);
+    if (curState != isrEncState) {
+      isrQuarterSteps += ENC_TRANSITION_TABLE[(isrEncState << 2) | curState];
+      isrEncState = curState;
+
+      // Crans mécaniques de repos à A=HIGH, B=HIGH (0x03) :
+      // un cran complet génère ±4 quarts de pas (seuil >= 2 tolère 1 front manqué
+      // tout en rejetant les rebonds simples ±1 qui reviennent à 0).
+      if (curState == 0x03) {
+        if (isrQuarterSteps >= 2) {
+          isrDetentDelta++;
+        } else if (isrQuarterSteps <= -2) {
+          isrDetentDelta--;
+        }
+        isrQuarterSteps = 0;
+      } else if (isrQuarterSteps >= 4) {
+        isrDetentDelta++;
+        isrQuarterSteps -= 4;
+      } else if (isrQuarterSteps <= -4) {
+        isrDetentDelta--;
+        isrQuarterSteps += 4;
+      }
+    }
+    portEXIT_CRITICAL_ISR(&encMux);
+  }
 
   // --- Gestion Boutons et Maintien pour Menu caché ---
   uint32_t bothDownSince = 0;
@@ -34,53 +73,28 @@ namespace {
   bool navWasDown = false;
   uint32_t navDownTime = 0;
   bool navLongFired = false;
+  bool navRotateConsumed = false;
 
   void pollEncoder() {
-    int curA = digitalRead(PIN_ENCODER_A);
-    int curB = digitalRead(PIN_ENCODER_B);
+    int16_t steps = 0;
+    portENTER_CRITICAL(&encMux);
+    steps = isrDetentDelta;
+    isrDetentDelta = 0;
+    portEXIT_CRITICAL(&encMux);
 
-    // Une fois qu'un pas a été déclenché, on attend obligatoirement que l'encodeur
-    // soit revenu au repos dans un cran (A=HIGH et B=HIGH) stabilisé
-    // avant de réarmer la détection. Empêche tout double saut de cran.
-    if (!encoderArmed) {
-      if (curA == HIGH && curB == HIGH) {
-        static uint32_t restSince = 0;
-        if (restSince == 0) restSince = millis();
-        if (millis() - restSince >= 15) {
-          encoderArmed = true;
-          restSince = 0;
-        }
-      } else {
-        // En transition
-      }
-      lastA = curA;
-      return;
-    }
+    if (steps == 0) return;
 
-    // Détection front descendant sur A
-    if (lastA == HIGH && curA == LOW) {
-      uint32_t now = millis();
-      if (now - lastEncStepTime >= 35) {
-        lastEncStepTime = now;
-        int dir = (curB == HIGH) ? 1 : -1;
-        bool btnHeld = (digitalRead(PIN_BTN_NAV2) == LOW) || (digitalRead(PIN_ENCODER_BTN) == LOW);
-        if (btnHeld) {
-          if (!holdRotateTriggered) {
-            holdRotateTriggered = true;
-            hold3sTriggered = true;
-            navLongFired = true;
-            encWasDown = false;
-            navWasDown = false;
-            lockoutUntil = now + 500;
-            pushEvent(ButtonId::BOTH, ButtonEventType::HOLD_ROTATE);
-          }
-        } else {
-          encoderDelta += dir;
-        }
-        encoderArmed = false; // Désarmé jusqu'au retour complet dans le cran suivant !
-      }
+    bool navHeld = (digitalRead(PIN_BTN_NAV2) == LOW);
+    bool encHeld = (digitalRead(PIN_ENCODER_BTN) == LOW);
+    if (navHeld && !encHeld) {
+      // Maintien Nav2 + rotation encodeur : filtrage cran par cran (sans changer de mode au relâchement)
+      navHeldEncoderDelta += steps;
+      navRotateConsumed = true;
+      navLongFired = true;
+      navWasDown = false;
+    } else if (!navHeld && !encHeld) {
+      encoderDelta += steps;
     }
-    lastA = curA;
   }
 
   void pollButtons() {
@@ -88,6 +102,9 @@ namespace {
     bool encDown = (digitalRead(PIN_ENCODER_BTN) == LOW);
     bool navDown = (digitalRead(PIN_BTN_NAV2) == LOW);
 
+    if (!navDown) {
+      navRotateConsumed = false;
+    }
     if (!encDown && !navDown) {
       holdRotateTriggered = false;
     }
@@ -128,7 +145,9 @@ namespace {
     }
 
     // 2. Gestion bouton Nav2 individuel (changement de mode au clic court)
-    if (navDown && !encDown) {
+    if (navRotateConsumed) {
+      navWasDown = false;
+    } else if (navDown && !encDown) {
       if (!navWasDown) {
         navWasDown = true;
         navDownTime = now;
@@ -165,8 +184,13 @@ namespace ButtonInput {
     pinMode(PIN_ENCODER_B, INPUT_PULLUP);
     pinMode(PIN_ENCODER_BTN, INPUT_PULLUP);
     pinMode(PIN_BTN_NAV2, INPUT_PULLUP);
-    lastA = digitalRead(PIN_ENCODER_A);
-    encoderArmed = true;
+    isrEncState = ((uint8_t)(digitalRead(PIN_ENCODER_A) ? 1 : 0) << 1) |
+                  (uint8_t)(digitalRead(PIN_ENCODER_B) ? 1 : 0);
+    isrQuarterSteps = 0;
+    isrDetentDelta = 0;
+    encoderDelta = 0;
+    attachInterrupt(digitalPinToInterrupt(PIN_ENCODER_A), encoderIsr, CHANGE);
+    attachInterrupt(digitalPinToInterrupt(PIN_ENCODER_B), encoderIsr, CHANGE);
   }
 
   void poll() {
@@ -177,6 +201,12 @@ namespace ButtonInput {
   int takeEncoderDelta() {
     int d = encoderDelta;
     encoderDelta = 0;
+    return d;
+  }
+
+  int takeNavHeldEncoderDelta() {
+    int d = navHeldEncoderDelta;
+    navHeldEncoderDelta = 0;
     return d;
   }
 

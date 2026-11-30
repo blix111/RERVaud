@@ -22,7 +22,7 @@ namespace {
     uint8_t gareAval;
     char destination[24];
   };
-  constexpr uint8_t MAX_ACTIVE_TRAIN_LEDS = 48;
+  constexpr uint8_t MAX_ACTIVE_TRAIN_LEDS = 64;
   ActiveTrainLed g_trainLeds[MAX_ACTIVE_TRAIN_LEDS];
   uint8_t g_nbTrainLeds = 0;
 
@@ -31,10 +31,9 @@ namespace {
   uint32_t g_lastEncoderMs = 0;
   constexpr uint32_t SELECTION_TIMEOUT_MS = 10000;
 
-  // Copie locale thread-safe des tableaux de départs
-  StationboardEntry g_localBoards[NB_GARES_PIVOT][MAX_BOARD_ENTRIES];
-  uint8_t g_localCounts[NB_GARES_PIVOT];
-  bool g_localPolled[NB_GARES_PIVOT];
+  // Copie locale thread-safe des courses réelles (passList)
+  LiveTrip g_localTrips[MAX_LIVE_TRIPS];
+  uint8_t g_localNbTrips = 0;
 
   uint32_t lastRefresh = 0;
   uint32_t lastClockMin = 0xFFFFFFFF;
@@ -44,54 +43,113 @@ namespace {
   uint32_t bannerUntil = 0;
   constexpr uint32_t BANNER_DURATION_MS = 3400;
 
-  // Temps de parcours CFF réels (en secondes) entre chaque paire de gares adjacentes sur le PCB
-  int32_t realTravelSeconds(uint8_t gareA, uint8_t gareB, uint8_t nbLeds) {
-    uint8_t u = (gareA < gareB) ? gareA : gareB;
-    uint8_t v = (gareA < gareB) ? gareB : gareA;
-    int32_t sec = 0;
-    if      (u == 0  && v == 1)  sec = 2460; // Le Brassus <-> Vallorbe (41 min)
-    else if (u == 1  && v == 11) sec = 1980; // Vallorbe <-> Renens (33 min)
-    else if (u == 11 && v == 27) sec = 1380; // Yverdon <-> Renens (23 min)
-    else if (u == 26 && v == 27) sec = 300;  // Grandson <-> Yverdon (5 min)
-    else if (u == 25 && v == 26) sec = 1680; // Grandson <-> Neuchâtel (28 min)
-    else if (u == 6  && v == 7)  sec = 240;  // Nyon <-> Gland (4 min)
-    else if (u == 7  && v == 8)  sec = 300;  // Gland <-> Rolle (5 min)
-    else if (u == 8  && v == 9)  sec = 300;  // Rolle <-> Allaman (5 min)
-    else if (u == 9  && v == 10) sec = 420;  // Allaman <-> Morges (7 min)
-    else if (u == 10 && v == 11) sec = 450;  // Morges <-> Renens (7.5 min)
-    else if (u == 11 && v == 12) sec = 360;  // Renens <-> Lausanne (6 min)
-    else if (u == 12 && v == 13) sec = 900;  // Lausanne <-> Vevey (15 min)
-    else if (u == 13 && v == 14) sec = 420;  // Vevey <-> Montreux (7 min)
-    else if (u == 14 && v == 15) sec = 300;  // Montreux <-> Villeneuve (5 min)
-    else if (u == 15 && v == 16) sec = 540;  // Villeneuve <-> Aigle (9 min)
-    else if (u == 16 && v == 17) sec = 360;  // Aigle <-> Bex (6 min)
-    else if (u == 17 && v == 18) sec = 240;  // Bex <-> St-Maurice (4 min)
-    else if (u == 2  && v == 12) sec = 720;  // Lausanne <-> Puidoux (12 min)
-    else if (u == 2  && v == 13) sec = 780;  // Puidoux <-> Vevey (13 min)
-    else if (u == 2  && v == 3)  sec = 420;  // Puidoux <-> Palézieux (7 min)
-    else if (u == 3  && v == 4)  sec = 900;  // Palézieux <-> Romont (15 min)
-    else if (u == 4  && v == 5)  sec = 1320; // Romont <-> Fribourg (22 min)
-    else if (u == 3  && v == 21) sec = 2160; // Palézieux <-> Payerne (36 min)
-    else if (u == 20 && v == 21) sec = 540;  // Payerne <-> Avenches (9 min)
-    else if (u == 19 && v == 20) sec = 480;  // Avenches <-> Morat (8 min)
-    else if (u == 19 && v == 23) sec = 540;  // Morat <-> Kerzers (9 min)
-    else if (u == 23 && v == 28) sec = 1080; // Kerzers <-> Berne/HORS (18 min)
-    else if (u == 23 && v == 24) sec = 420;  // Kerzers <-> Ins (7 min)
-    else if (u == 24 && v == 25) sec = 1080; // Ins <-> Neuchâtel (18 min)
-    else if (u == 22 && v == 27) sec = 1140; // Yverdon <-> Estavayer (19 min)
-    else if (u == 21 && v == 22) sec = 600;  // Estavayer <-> Payerne (10 min)
-    else if (u == 5  && v == 27) sec = 3120; // Yverdon <-> Fribourg (52 min)
-    else {
-      sec = (int32_t)nbLeds * 45;
-      if (sec < 180) sec = 180;
-    }
-    uint16_t scale = g_settings.travelScalePct ? g_settings.travelScalePct : 100;
-    return (sec * (int32_t)scale) / 100;
+  // Filtrage par famille / ligne (maintien Nav2 + rotation encodeur) :
+  //   0 = TOUS, 1 = ALLR, 2 = ALRE, 3 = ALLS, 4..17 = R1..S52
+  constexpr uint8_t NB_FILTER_MODES = 4 + (uint8_t)LigneId::COUNT;
+  uint8_t g_filterIdx = 0;
+  bool g_filterBannerActive = false;
+  uint32_t g_filterBannerUntil = 0;
+  constexpr uint32_t FILTER_BANNER_DURATION_MS = 2000;
+
+  bool matchesFilter(uint8_t ligne) {
+    if (g_filterIdx == 0) return true; // TOUS
+    if (g_filterIdx == 1) return ligne <= (uint8_t)LigneId::R13; // ALLR (R1..R13)
+    if (g_filterIdx == 2) return ligne == (uint8_t)LigneId::RE33; // ALRE (RE33)
+    if (g_filterIdx == 3) return ligne >= (uint8_t)LigneId::S5 && ligne < (uint8_t)LigneId::COUNT; // ALLS (S5..S52)
+    return ligne == (uint8_t)(g_filterIdx - 4);
   }
 
-  // Récupère la séquence ordonnée des LEDs physiques reliant gareA -> gareB
+  const char* filterLabel(uint8_t idx) {
+    switch (idx) {
+      case 0: return "TOUS";
+      case 1: return "ALLR";
+      case 2: return "ALRE";
+      case 3: return "ALLS";
+      default: {
+        uint8_t li = idx - 4;
+        return (li < (uint8_t)LigneId::COUNT) ? LIGNE_NOMS[li] : "TOUS";
+      }
+    }
+  }
+
+  // Chaînes de gares par ligne (utilisées uniquement si un train direct saute des gares intermédiaires)
+  struct LineChain {
+    uint8_t ligne;
+    uint8_t gares[14];
+    uint8_t len;
+  };
+
+  const LineChain LINE_CHAINS[] = {
+    { (uint8_t)LigneId::R1,   {26, 27, 11, 12, 13, 14, 15, 16, 17, 18}, 10 },
+    { (uint8_t)LigneId::R2,   {26, 27, 11, 12, 13, 14, 15, 16, 17, 18}, 10 },
+    { (uint8_t)LigneId::R3,   {1, 11, 12, 13}, 4 },
+    { (uint8_t)LigneId::R4,   {0, 1, 11, 12, 13}, 5 },
+    { (uint8_t)LigneId::R7,   {2, 13}, 2 },
+    { (uint8_t)LigneId::R8,   {9, 10, 11, 12, 2, 3, 21, 20}, 8 },
+    { (uint8_t)LigneId::R9,   {9, 10, 11, 12, 2, 3, 21, 20, 19}, 9 },
+    { (uint8_t)LigneId::R13,  {27, 26, 25}, 3 },
+    { (uint8_t)LigneId::RE33, {6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18}, 13 },
+    { (uint8_t)LigneId::S5,   {25, 24, 23, 28}, 4 },
+    { (uint8_t)LigneId::S5,   {20, 19, 23, 28}, 4 },
+    { (uint8_t)LigneId::S30,  {27, 22, 21}, 3 },
+    { (uint8_t)LigneId::S30,  {27, 5}, 2 },
+    { (uint8_t)LigneId::S40,  {2, 3, 4, 5}, 4 },
+    { (uint8_t)LigneId::S41,  {2, 3, 4, 5}, 4 },
+    { (uint8_t)LigneId::S52,  {21, 20, 19, 23, 28}, 5 },
+    { (uint8_t)LigneId::S52,  {24, 23, 28}, 3 },
+  };
+  constexpr uint8_t NB_CHAINS = sizeof(LINE_CHAINS) / sizeof(LINE_CHAINS[0]);
+
+  // Récupère la séquence ordonnée des LEDs physiques reliant directement gareA -> gareB
   uint8_t getOrderedSegmentLeds(uint8_t gareA, uint8_t gareB, LedRef out[], uint8_t maxLeds) {
     uint8_t n = 0;
+
+    // Cas particulier : PALE(3) <-> PAYE(21) :
+    // Bus 0 idx 46 (jonction juste après PALE), puis Bus 0 idx 90..78 (décroissant), puis Bus 2 idx 10 (avant PAYE)
+    if ((gareA == 3 && gareB == 21) || (gareA == 21 && gareB == 3)) {
+      // 1) Jonction Bus 0 idx 46 juste après PALE
+      for (uint8_t t = 0; t < NB_TRONCONS && n < maxLeds; t++) {
+        if (TRONCONS[t].led.bus != 0 || TRONCONS[t].led.index != 46) continue;
+        for (uint8_t l = 0; l < TRONCONS[t].nbLignes; l++) {
+          uint8_t a = TRONCONS[t].lignes[l].idxGareAmont;
+          uint8_t v = TRONCONS[t].lignes[l].idxGareAval;
+          if ((a == 3 && v == 21) || (a == 21 && v == 3)) {
+            out[n++] = TRONCONS[t].led;
+            break;
+          }
+        }
+      }
+      // 2) Bus 0 en ordre décroissant (90 -> 78)
+      for (int t = (int)NB_TRONCONS - 1; t >= 0 && n < maxLeds; t--) {
+        if (TRONCONS[t].led.bus != 0 || TRONCONS[t].led.index == 46) continue;
+        for (uint8_t l = 0; l < TRONCONS[t].nbLignes; l++) {
+          uint8_t a = TRONCONS[t].lignes[l].idxGareAmont;
+          uint8_t v = TRONCONS[t].lignes[l].idxGareAval;
+          if ((a == 3 && v == 21) || (a == 21 && v == 3)) {
+            out[n++] = TRONCONS[t].led;
+            break;
+          }
+        }
+      }
+      // 3) Bus 2 (index 10, juste avant PAYE)
+      for (uint8_t t = 0; t < NB_TRONCONS && n < maxLeds; t++) {
+        if (TRONCONS[t].led.bus != 2) continue;
+        for (uint8_t l = 0; l < TRONCONS[t].nbLignes; l++) {
+          uint8_t a = TRONCONS[t].lignes[l].idxGareAmont;
+          uint8_t v = TRONCONS[t].lignes[l].idxGareAval;
+          if ((a == 3 && v == 21) || (a == 21 && v == 3)) {
+            out[n++] = TRONCONS[t].led;
+            break;
+          }
+        }
+      }
+      if (gareA == 21) {
+        for (uint8_t i = 0; i < n / 2; i++) {
+          LedRef tmp = out[i]; out[i] = out[n - 1 - i]; out[n - 1 - i] = tmp;
+        }
+      }
+      return n;
+    }
 
     // Cas particulier : YVER(27) <-> RENE(11) s'étend sur Bus 3 (40..52), Bus 0 (22..30), Bus 1 (18)
     if ((gareA == 27 && gareB == 11) || (gareA == 11 && gareB == 27)) {
@@ -117,7 +175,6 @@ namespace {
       return n;
     }
 
-    // Collecte toutes les LEDs de TRONCONS reliant {gareA, gareB}
     for (uint8_t t = 0; t < NB_TRONCONS && n < maxLeds; t++) {
       for (uint8_t l = 0; l < TRONCONS[t].nbLignes; l++) {
         uint8_t a = TRONCONS[t].lignes[l].idxGareAmont;
@@ -130,7 +187,6 @@ namespace {
     }
     if (n <= 1) return n;
 
-    // Vérifie si l'ordre collecté va de gareA vers gareB ou de gareB vers gareA
     bool reverse = false;
     LedRef ledA = GARES[gareA].led;
     LedRef ledB = GARES[gareB].led;
@@ -154,53 +210,44 @@ namespace {
     return n;
   }
 
-  int matchDestinationGare(const char* dest) {
-    if (!dest || !dest[0]) return -1;
-    for (uint8_t g = 0; g < NB_GARES; g++) {
-      if (GARES[g].nomAPI[0] && strcasestr(dest, GARES[g].nomAPI) != nullptr) return g;
+  // Récupère les LEDs entre gareA et gareB, y compris si le train saute une ou plusieurs
+  // gares intermédiaires du PCB (ex. RE33 direct Nyon -> Morges).
+  uint8_t getPathLeds(uint8_t ligne, uint8_t gareA, uint8_t gareB, LedRef out[], uint8_t maxLeds) {
+    uint8_t n = getOrderedSegmentLeds(gareA, gareB, out, maxLeds);
+    if (n > 0) return n;
+
+    for (uint8_t c = 0; c < NB_CHAINS; c++) {
+      const LineChain& ch = LINE_CHAINS[c];
+      if (ch.ligne != ligne) continue;
+      int posA = -1, posB = -1;
+      for (uint8_t k = 0; k < ch.len; k++) {
+        if (ch.gares[k] == gareA) posA = k;
+        if (ch.gares[k] == gareB) posB = k;
+      }
+      if (posA < 0 || posB < 0 || posA == posB) continue;
+
+      int step = (posB > posA) ? 1 : -1;
+      for (int p = posA; p != posB && n < maxLeds; p += step) {
+        uint8_t u = ch.gares[p];
+        uint8_t v = ch.gares[p + step];
+        LedRef sub[32];
+        uint8_t sn = getOrderedSegmentLeds(u, v, sub, 32);
+        for (uint8_t i = 0; i < sn && n < maxLeds; i++) {
+          out[n++] = sub[i];
+        }
+        // Ajoute aussi la LED de la gare intermédiaire traversée sans arrêt
+        if (p + step != posB && GARES[v].pivotAPI && n < maxLeds) {
+          out[n++] = GARES[v].led;
+        }
+      }
+      return n;
     }
-    if (strcasestr(dest, "Gen") || strcasestr(dest, "Annemasse") || strcasestr(dest, "Coppet")) return 6;
-    if (strcasestr(dest, "Bern")) return 28;
-    if (strcasestr(dest, "Murten")) return 19;
-    if (strcasestr(dest, "Freiburg")) return 5;
-    if (strcasestr(dest, "Pal")) return 3;
-    if (strcasestr(dest, "Neuch")) return 25;
-    if (strcasestr(dest, "Yverdon")) return 27;
-    if (strcasestr(dest, "Estavayer")) return 22;
-    if (strcasestr(dest, "Maurice") || strcasestr(dest, "Martigny")) return 18;
-    if (strcasestr(dest, "Brassus")) return 0;
-    return -1;
+    return 0;
   }
-
-  struct LineChain {
-    uint8_t ligne;
-    uint8_t gares[14];
-    uint8_t len;
-  };
-
-  const LineChain LINE_CHAINS[] = {
-    { (uint8_t)LigneId::R1,   {26, 27, 11, 12, 13, 14, 15, 16, 17, 18}, 10 },
-    { (uint8_t)LigneId::R2,   {27, 11, 12, 13, 14, 15, 16, 17}, 8 },
-    { (uint8_t)LigneId::R3,   {1, 11, 12, 13}, 4 },
-    { (uint8_t)LigneId::R4,   {0, 1, 11, 12, 13}, 5 },
-    { (uint8_t)LigneId::R7,   {2, 13}, 2 },
-    { (uint8_t)LigneId::R8,   {9, 10, 11, 12, 2, 3, 21, 20}, 8 },
-    { (uint8_t)LigneId::R9,   {9, 10, 11, 12, 2, 3, 21, 20, 19}, 9 },
-    { (uint8_t)LigneId::R13,  {27, 26, 25}, 3 },
-    { (uint8_t)LigneId::RE33, {6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18}, 13 },
-    { (uint8_t)LigneId::S5,   {25, 24, 23, 28}, 4 },
-    { (uint8_t)LigneId::S5,   {20, 19, 23, 28}, 4 },
-    { (uint8_t)LigneId::S30,  {27, 22, 21}, 3 },
-    { (uint8_t)LigneId::S30,  {27, 5}, 2 },
-    { (uint8_t)LigneId::S40,  {2, 3, 4, 5}, 4 },
-    { (uint8_t)LigneId::S41,  {2, 3, 4, 5}, 4 },
-    { (uint8_t)LigneId::S52,  {21, 20, 19, 23, 28}, 5 },
-    { (uint8_t)LigneId::S52,  {24, 23, 28}, 3 },
-  };
-  constexpr uint8_t NB_CHAINS = sizeof(LINE_CHAINS) / sizeof(LINE_CHAINS[0]);
 
   void addActiveTrainLed(LedRef led, uint8_t ligne, int16_t delayMin, bool cancelled,
                          uint8_t gareAmont, uint8_t gareAval, const char* destination) {
+    if (!matchesFilter(ligne)) return;
     for (uint8_t i = 0; i < g_nbTrainLeds; i++) {
       if (g_trainLeds[i].led.bus == led.bus &&
           g_trainLeds[i].led.index == led.index &&
@@ -221,105 +268,55 @@ namespace {
     }
   }
 
-  void computeTrainPositions(time_t now) {
+  void computeTrainPositions(uint32_t now) {
     g_nbTrainLeds = 0;
     if (now == 0) return;
 
-    int32_t winSec = g_settings.stationWindowSec ? g_settings.stationWindowSec : 35;
+    uint32_t winSec = g_settings.stationWindowSec ? g_settings.stationWindowSec : 35;
+    LedRef pathLeds[64];
 
-    // 1. Trains actuellement à quai dans une gare (départ dans [-winSec, +winSec])
-    for (uint8_t g = 0; g < NB_GARES; g++) {
-      if (!GARES[g].pivotAPI || !g_localPolled[g]) continue;
-      for (uint8_t i = 0; i < g_localCounts[g]; i++) {
-        const StationboardEntry& e = g_localBoards[g][i];
-        if (e.ligne == 0xFF) continue;
-        int32_t dt = (int32_t)(e.realtime - now);
-        if (dt >= -winSec && dt <= winSec) {
-          addActiveTrainLed(GARES[g].led, e.ligne, e.delayMin, e.cancelled, g, g, e.destination);
-        }
-      }
-    }
+    for (uint8_t t = 0; t < g_localNbTrips; t++) {
+      const LiveTrip& tr = g_localTrips[t];
+      if (!matchesFilter(tr.ligne) || tr.nbStops == 0) continue;
+      if (now + winSec < tr.firstTime || now > tr.lastTime + winSec) continue;
 
-    // 2. Trains en circulation sur chaque tronçon entre deux gares successives (A -> B)
-    LedRef segLeds[32];
-    for (uint8_t c = 0; c < NB_CHAINS; c++) {
-      const LineChain& ch = LINE_CHAINS[c];
-      uint8_t lg = ch.ligne;
+      for (uint8_t s = 0; s < tr.nbStops; s++) {
+        const TripStop& stA = tr.stops[s];
+        uint32_t tArrA = (stA.arrival > 0) ? stA.arrival : stA.departure;
+        uint32_t tDepA = (stA.departure > 0) ? stA.departure : stA.arrival;
 
-      for (uint8_t s = 0; s + 1 < ch.len; s++) {
-        for (int dir = 0; dir < 2; dir++) {
-          uint8_t posA = (dir == 0) ? s : (s + 1);
-          uint8_t posB = (dir == 0) ? (s + 1) : s;
-          uint8_t gareA = ch.gares[posA];
-          uint8_t gareB = ch.gares[posB];
-
-          uint8_t nbLeds = getOrderedSegmentLeds(gareA, gareB, segLeds, 32);
-          if (nbLeds == 0) continue;
-
-          int32_t estTravelSec = realTravelSeconds(gareA, gareB, nbLeds);
-
-          // A) Recherche via les départs à venir en gareB
-          if (g_localPolled[gareB]) {
-            for (uint8_t ib = 0; ib < g_localCounts[gareB]; ib++) {
-              const StationboardEntry& eB = g_localBoards[gareB][ib];
-              if (eB.ligne != lg) continue;
-              int32_t dtB = (int32_t)(eB.realtime - now);
-              if (dtB <= winSec || dtB > estTravelSec + 60) continue;
-
-              int destGare = matchDestinationGare(eB.destination);
-              int destPosInChain = -1;
-              for (uint8_t k = 0; k < ch.len; k++) {
-                if (ch.gares[k] == destGare) { destPosInChain = k; break; }
-              }
-              if (destPosInChain >= 0) {
-                if (dir == 0 && destPosInChain < (int)posB) continue;
-                if (dir == 1 && destPosInChain > (int)posB) continue;
-              }
-
-              time_t tA = eB.realtime - estTravelSec;
-              bool blockedAtA = false;
-              if (g_localPolled[gareA]) {
-                for (uint8_t ia = 0; ia < g_localCounts[gareA]; ia++) {
-                  const StationboardEntry& eA = g_localBoards[gareA][ia];
-                  if (eA.ligne != lg) continue;
-                  int32_t diffAB = (int32_t)(eB.realtime - eA.realtime);
-                  if (diffAB > 30 && diffAB <= estTravelSec + 300) {
-                    if (eA.realtime > now - 15) {
-                      blockedAtA = true;
-                    } else {
-                      tA = eA.realtime;
-                    }
-                    break;
-                  }
-                }
-              }
-              if (blockedAtA) continue;
-
-              int32_t totalDur = (int32_t)((eB.realtime - winSec) - tA);
-              int32_t elapsed  = (int32_t)(now - tA);
-              if (totalDur > 0 && elapsed >= 0 && elapsed < totalDur) {
-                uint8_t ledIdx = (uint8_t)((elapsed * nbLeds) / totalDur);
-                if (ledIdx >= nbLeds) ledIdx = nbLeds - 1;
-                addActiveTrainLed(segLeds[ledIdx], lg, eB.delayMin, eB.cancelled, gareA, gareB, eB.destination);
-              }
-            }
+        // 1) Train à quai dans la gare stA (de arrival - winSec jusqu'à departure + winSec)
+        uint32_t tIn  = (tArrA > winSec) ? (tArrA - winSec) : 0;
+        uint32_t tOut = tDepA + winSec;
+        if (now >= tIn && now <= tOut) {
+          if (stA.gareIdx < NB_GARES && GARES[stA.gareIdx].pivotAPI) {
+            addActiveTrainLed(GARES[stA.gareIdx].led, tr.ligne, stA.delayMin, tr.cancelled,
+                              stA.gareIdx, stA.gareIdx, tr.destination);
           }
+          break;
+        }
 
-          // B) Train ayant quitté gareA vers un terminus gareB
-          bool isTerminusB = (posB == 0 || posB == ch.len - 1);
-          if (isTerminusB && g_localPolled[gareA]) {
-            for (uint8_t ia = 0; ia < g_localCounts[gareA]; ia++) {
-              const StationboardEntry& eA = g_localBoards[gareA][ia];
-              if (eA.ligne != lg) continue;
-              int32_t elapsed = (int32_t)(now - eA.realtime);
-              if (elapsed <= winSec || elapsed >= estTravelSec) continue;
-              int destGare = matchDestinationGare(eA.destination);
-              if (destGare == (int)gareB) {
-                uint8_t ledIdx = (uint8_t)(((elapsed - winSec) * nbLeds) / (estTravelSec - winSec));
-                if (ledIdx >= nbLeds) ledIdx = nbLeds - 1;
-                addActiveTrainLed(segLeds[ledIdx], lg, eA.delayMin, eA.cancelled, gareA, gareB, eA.destination);
+        // 2) Train en circulation entre stA (départ réel) et stB (arrivée réelle)
+        if (s + 1 < tr.nbStops) {
+          const TripStop& stB = tr.stops[s + 1];
+          uint32_t tArrB = (stB.arrival > 0) ? stB.arrival : stB.departure;
+          if (tDepA > 0 && tArrB > tDepA && now > tOut && now + winSec < tArrB) {
+            uint8_t nbLeds = getPathLeds(tr.ligne, stA.gareIdx, stB.gareIdx, pathLeds, 64);
+            if (nbLeds > 0) {
+              uint32_t startT = tOut;
+              uint32_t endT   = (tArrB > winSec) ? (tArrB - winSec) : tArrB;
+              if (endT <= startT) {
+                startT = tDepA;
+                endT   = tArrB;
               }
+              uint32_t totalDur = endT - startT;
+              uint32_t elapsed  = (now > startT) ? (now - startT) : 0;
+              uint8_t ledIdx = (totalDur > 0) ? (uint8_t)((elapsed * nbLeds) / totalDur) : 0;
+              if (ledIdx >= nbLeds) ledIdx = nbLeds - 1;
+              addActiveTrainLed(pathLeds[ledIdx], tr.ligne, stB.delayMin, tr.cancelled,
+                                stA.gareIdx, stB.gareIdx, tr.destination);
             }
+            break;
           }
         }
       }
@@ -331,19 +328,21 @@ namespace {
   }
 
   void refreshData() {
-    time_t now = NtpTime::isSynced() ? NtpTime::now() : 0;
+    uint32_t now = NtpTime::isSynced() ? (uint32_t)NtpTime::now() : 0;
 
     if (g_dataMutex && xSemaphoreTake(g_dataMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
-      memcpy(g_localBoards, g_sharedData.boards, sizeof(g_localBoards));
-      memcpy(g_localCounts, g_sharedData.boardCount, sizeof(g_localCounts));
-      memcpy(g_localPolled, g_sharedData.boardPolled, sizeof(g_localPolled));
+      g_localNbTrips = g_sharedData.nbTrips;
+      if (g_localNbTrips > MAX_LIVE_TRIPS) g_localNbTrips = MAX_LIVE_TRIPS;
+      if (g_localNbTrips > 0) {
+        memcpy(g_localTrips, g_sharedData.trips, g_localNbTrips * sizeof(LiveTrip));
+      }
       xSemaphoreGive(g_dataMutex);
     }
 
     computeTrainPositions(now);
   }
 
-  // Couleur fixe selon le retard du train (sans clignotement ni couleur de ligne) :
+  // Couleur fixe selon le retard du train :
   //   - <= 0 min (à l'heure) : Vert (0, 230, 0)
   //   - 1 à 2 min de retard  : Jaune/Ambre (255, 180, 0)
   //   - 3 à 4 min de retard  : Orange vif (255, 65, 0)
@@ -355,8 +354,6 @@ namespace {
     return LineColor{0, 230, 0};
   }
 
-  // Convertit une chaîne UTF-8 (ex: "Genève", "Palézieux", "Neuchâtel") en ASCII majuscule
-  // compatible avec l'afficheur 14 segments.
   void normalizeAscii14Seg(const char* in, char* out, size_t maxOut) {
     size_t o = 0;
     for (size_t i = 0; in[i] && o + 1 < maxOut; i++) {
@@ -417,9 +414,6 @@ namespace {
   }
 
   void paintRealtimeTrains(uint32_t nowMs) {
-    // Mode LIVE : affiche chaque train sur sa LED correspondante avec une couleur fixe
-    // fonction de son retard (Vert = à l'heure, Jaune = +1..2 min, Orange = +3..4 min, Rouge = >= +5 min).
-    // Seul le train sélectionné à l'encodeur alterne avec du blanc pour être repéré sur la carte.
     LedDriver::clearAll();
 
     for (uint8_t i = 0; i < g_nbTrainLeds; i++) {
@@ -449,6 +443,10 @@ namespace ModeLive {
     lastClockMin = 0xFFFFFFFF;
     g_selectedTrainIdx = -1;
     g_lastEncoderMs = 0;
+    g_filterIdx = 0;
+    g_liveFilterIdx.store(0);
+    g_filterBannerActive = false;
+    g_filterBannerUntil = 0;
 
     bannerActive = true;
     bannerUntil = millis() + BANNER_DURATION_MS;
@@ -479,7 +477,17 @@ namespace ModeLive {
     }
 
     if (g_selectedTrainIdx < 0) {
-      if (bannerActive) {
+      if (g_filterBannerActive) {
+        if (now >= g_filterBannerUntil) {
+          g_filterBannerActive = false;
+          lastClockMin = 0xFFFFFFFF;
+          if (NtpTime::isSynced()) {
+            showClock();
+          } else {
+            DisplayDriver::showScrolling("VUE LIVE", g_settings.scrollSpeedMs ? g_settings.scrollSpeedMs : 220);
+          }
+        }
+      } else if (bannerActive) {
         if (now >= bannerUntil && NtpTime::isSynced()) {
           bannerActive = false;
           showClock();
@@ -506,6 +514,7 @@ namespace ModeLive {
   void handleEncoderDelta(int delta) {
     g_lastEncoderMs = millis();
     bannerActive = false;
+    g_filterBannerActive = false;
 
     if (g_nbTrainLeds == 0) {
       g_selectedTrainIdx = -1;
@@ -526,13 +535,39 @@ namespace ModeLive {
     paintRealtimeTrains(millis());
   }
 
+  void handleFilterDelta(int delta) {
+    if (delta == 0) return;
+    int next = ((int)g_filterIdx + delta) % (int)NB_FILTER_MODES;
+    if (next < 0) next += (int)NB_FILTER_MODES;
+    g_filterIdx = (uint8_t)next;
+    // Informe immédiatement Core 0 pour cibler le polling continu sur les gares de ce filtre
+    g_liveFilterIdx.store(g_filterIdx);
+
+    g_selectedTrainIdx = -1;
+    bannerActive = false;
+    g_filterBannerActive = true;
+    g_filterBannerUntil = millis() + FILTER_BANNER_DURATION_MS;
+    DisplayDriver::showText(filterLabel(g_filterIdx));
+
+    uint32_t now = NtpTime::isSynced() ? (uint32_t)NtpTime::now() : 0;
+    computeTrainPositions(now);
+    paintRealtimeTrains(millis());
+  }
+
   void handleEncoderButton() {
-    // Un clic court sur l'encodeur quitte la sélection du train et réaffiche l'heure
-    if (g_selectedTrainIdx >= 0) {
-      g_selectedTrainIdx = -1;
-      lastClockMin = 0xFFFFFFFF;
-      if (NtpTime::isSynced()) showClock();
-      paintRealtimeTrains(millis());
-    }
+    // Clic court sur l'encodeur :
+    // - quitte la sélection d'un train si active
+    // - force immédiatement un re-poll rapide (Core 0) de toutes les gares du filtre actif
+    //   et recalcule aussitôt les positions temps réel.
+    g_selectedTrainIdx = -1;
+    bannerActive = false;
+    g_forcePollGare.store(99);
+
+    g_filterBannerActive = true;
+    g_filterBannerUntil = millis() + 1200;
+    DisplayDriver::showText("SYNC");
+
+    refreshData();
+    paintRealtimeTrains(millis());
   }
 }

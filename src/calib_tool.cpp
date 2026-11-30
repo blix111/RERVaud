@@ -33,14 +33,27 @@ namespace {
   // avoir des gares encadrantes differentes.
   struct CalibTronconEntry {
     bool used;
-    char ligneCodes[4][6];
-    char gareAmontCodes[4][5];
-    char gareAvalCodes[4][5];
+    char ligneCodes[MAX_LIGNES_PAR_TRONCON][5];
+    char gareAmontCodes[MAX_LIGNES_PAR_TRONCON][5];
+    char gareAvalCodes[MAX_LIGNES_PAR_TRONCON][5];
     uint8_t nbLignes;
   };
 
-  CalibGareEntry calibGares[NUM_BUSES][MAX_LEDS_PER_BUS];
-  CalibTronconEntry calibTroncons[NUM_BUSES][MAX_LEDS_PER_BUS];
+  using CalibGareBus = CalibGareEntry[MAX_LEDS_PER_BUS];
+  using CalibTronconBus = CalibTronconEntry[MAX_LEDS_PER_BUS];
+  CalibGareBus* calibGares = nullptr;
+  CalibTronconBus* calibTroncons = nullptr;
+
+  bool ensureCalibTables() {
+    if (calibGares && calibTroncons) return true;
+    if (!calibGares) calibGares = (CalibGareBus*)calloc(NUM_BUSES, sizeof(CalibGareBus));
+    if (!calibTroncons) calibTroncons = (CalibTronconBus*)calloc(NUM_BUSES, sizeof(CalibTronconBus));
+    if (!calibGares || !calibTroncons) {
+      Serial.println("Erreur: memoire insuffisante pour tables de calibration.");
+      return false;
+    }
+    return true;
+  }
 
   // Une ligne "armee" (LINE <code> START) tague automatiquement chaque LED
   // traversee par l'encodeur (sauf les gares) et resout amont/aval au fil de
@@ -68,8 +81,14 @@ namespace {
   uint16_t ledPos = 0;
   bool modeToutAllume = false;
   uint8_t couleurIdx = 0;
-  int lastEncA = HIGH;
-  uint32_t lastStepCalib = 0;
+  uint8_t lastEncStateCalib = 0x03;
+  int8_t encQuarterStepsCalib = 0;
+  static const int8_t CALIB_ENC_TABLE[16] = {
+     0, -1, +1,  0,
+    +1,  0,  0, -1,
+    -1,  0,  0, +1,
+     0, +1, -1,  0
+  };
 
   bool encBtnDown = false; uint32_t encBtnDownAt = 0; bool encBtnLongFired = false;
   bool navBtnDown = false; uint32_t navBtnDownAt = 0; bool navBtnLongFired = false;
@@ -80,8 +99,9 @@ namespace {
   WebServer* calibServer = nullptr;
 
   void loadFromCompiledStations() {
-    memset(calibGares, 0, sizeof(calibGares));
-    memset(calibTroncons, 0, sizeof(calibTroncons));
+    if (!ensureCalibTables()) return;
+    memset(calibGares, 0, NUM_BUSES * sizeof(CalibGareBus));
+    memset(calibTroncons, 0, NUM_BUSES * sizeof(CalibTronconBus));
     for (uint8_t g = 0; g < NB_GARES; g++) {
       const Gare& ga = GARES[g];
       if (ga.led.bus >= NUM_BUSES || ga.led.index >= MAX_LEDS_PER_BUS) continue;
@@ -97,7 +117,7 @@ namespace {
       if (calibGares[tr.led.bus][tr.led.index].used) continue;
       CalibTronconEntry& dst = calibTroncons[tr.led.bus][tr.led.index];
       dst.used = (tr.nbLignes > 0);
-      dst.nbLignes = (tr.nbLignes <= 4) ? tr.nbLignes : 4;
+      dst.nbLignes = (tr.nbLignes <= MAX_LIGNES_PAR_TRONCON) ? tr.nbLignes : MAX_LIGNES_PAR_TRONCON;
       for (uint8_t l = 0; l < dst.nbLignes; l++) {
         uint8_t lid = (uint8_t)tr.lignes[l].ligne;
         strlcpy(dst.ligneCodes[l], (lid < (uint8_t)LigneId::COUNT) ? LIGNE_NOMS[lid] : "R1", sizeof(dst.ligneCodes[l]));
@@ -228,7 +248,7 @@ namespace {
       if (!al.active) continue;
 
       int slot = findLigneSlot(e, al.code);
-      if (slot < 0 && e.nbLignes < 4) {
+      if (slot < 0 && e.nbLignes < MAX_LIGNES_PAR_TRONCON) {
         slot = e.nbLignes;
         strlcpy(e.ligneCodes[slot], al.code, sizeof(e.ligneCodes[slot]));
         e.gareAmontCodes[slot][0] = '\0';
@@ -236,7 +256,7 @@ namespace {
         e.nbLignes++;
       }
       e.used = (e.nbLignes > 0);
-      if (slot < 0) continue; // 4 lignes deja presentes sur cette LED, pas de place pour celle-ci
+      if (slot < 0) continue; // nombre max de lignes atteint sur cette LED
 
       // Idempotent vis-a-vis des allers-retours a l'encodeur : on ne pose
       // l'amont que s'il est encore vide, pour ne jamais ecraser une valeur
@@ -294,7 +314,10 @@ namespace {
   void lineAdd(const char* code) {
     CalibTronconEntry& e = calibTroncons[busActif][ledPos];
     if (findLigneSlot(e, code) >= 0) { Serial.println("Deja presente sur cette LED."); return; }
-    if (e.nbLignes >= 4) { Serial.println("Erreur: maximum 4 lignes par LED."); return; }
+    if (e.nbLignes >= MAX_LIGNES_PAR_TRONCON) {
+      Serial.printf("Erreur: maximum %u lignes par LED.\n", (unsigned)MAX_LIGNES_PAR_TRONCON);
+      return;
+    }
     uint8_t slot = e.nbLignes;
     strlcpy(e.ligneCodes[slot], code, sizeof(e.ligneCodes[slot]));
     e.gareAmontCodes[slot][0] = '\0';
@@ -608,6 +631,12 @@ namespace {
     Serial.println("Espace dans un nom de gare API: utiliser un underscore (Renens_VD -> \"Renens VD\")");
   }
 
+  bool ensureCalibLoaded() {
+    if (calibGares && calibTroncons) return true;
+    loadFromCompiledStations();
+    return (calibGares != nullptr && calibTroncons != nullptr);
+  }
+
   void processLine(char* line) {
     char* cmd = strtok(line, " ");
     if (!cmd) return;
@@ -615,12 +644,15 @@ namespace {
     if (strcasecmp(cmd, "HELP") == 0) {
       printHelp();
     } else if (strcasecmp(cmd, "STATUS") == 0 || strcasecmp(cmd, "S") == 0) {
+      if (!ensureCalibLoaded()) return;
       cmdStatus();
     } else if (strcasecmp(cmd, "STATE") == 0) {
+      if (!ensureCalibLoaded()) return;
       cmdState();
     } else if (strcasecmp(cmd, "SESSIONS") == 0) {
       cmdSessions();
     } else if (strcasecmp(cmd, "STATION") == 0) {
+      if (!ensureCalibLoaded()) return;
       char* code = strtok(NULL, " ");
       char* apiName = strtok(NULL, " ");
       char* flag = strtok(NULL, " ");
@@ -640,11 +672,13 @@ namespace {
       resolveGareCrossing(g.code);
       Serial.printf("OK: GARE %s (%s)%s taguee sur bus %d index %d\n", g.code, g.apiName, g.pivot ? " [PIVOT]" : "", busActif, ledPos);
     } else if (strcasecmp(cmd, "UNTAG") == 0) {
+      if (!ensureCalibLoaded()) return;
       calibGares[busActif][ledPos].used = false;
       calibTroncons[busActif][ledPos].used = false;
       calibTroncons[busActif][ledPos].nbLignes = 0;
       Serial.printf("OK: tag retire sur bus %d index %d\n", busActif, ledPos);
     } else if (strcasecmp(cmd, "SETBORDERS") == 0) {
+      if (!ensureCalibLoaded()) return;
       char* ligne = strtok(NULL, " ");
       char* amont = strtok(NULL, " ");
       char* aval = strtok(NULL, " ");
@@ -674,6 +708,7 @@ namespace {
         g_studioLedOverride.store(false);
         Serial.println("OK: mode revue desactive.");
       } else {
+        if (!ensureCalibLoaded()) return;
         strlcpy(reviewCode, arg, sizeof(reviewCode));
         g_studioLedOverride.store(true);
         Serial.printf("OK: mode revue active pour %s\n", reviewCode);
@@ -681,6 +716,7 @@ namespace {
       }
       return;
     } else if (strcasecmp(cmd, "LINE") == 0) {
+      if (!ensureCalibLoaded()) return;
       char* code = strtok(NULL, " ");
       char* verb = strtok(NULL, " ");
       if (!code || !verb) { Serial.println("Usage: LINE <code> START|STOP|ADD|DEL"); return; }
@@ -696,6 +732,7 @@ namespace {
         Serial.println("Usage: LINE <code> START|STOP|ADD|DEL");
       }
     } else if (strcasecmp(cmd, "LIST") == 0) {
+      if (!ensureCalibLoaded()) return;
       char* sub = strtok(NULL, " ");
       if (!sub) { listStations(); listSegments(nullptr); }
       else if (strcasecmp(sub, "STATIONS") == 0) listStations();
@@ -710,6 +747,7 @@ namespace {
         Serial.println("Usage: LIST [STATIONS|SEGMENTS|JSON|LIGNES|LINE <code>]");
       }
     } else if (strcasecmp(cmd, "GOTO") == 0) {
+      if (!ensureCalibLoaded()) return;
       char* busStr = strtok(NULL, " ");
       char* idxStr = strtok(NULL, " ");
       if (!busStr || !idxStr) { Serial.println("Usage: GOTO <bus> <index>"); return; }
@@ -721,6 +759,7 @@ namespace {
       applyArmedCodesToCurrent();
       refreshPreview();
     } else if (strcasecmp(cmd, "EXPORT") == 0) {
+      if (!ensureCalibLoaded()) return;
       char* sub = strtok(NULL, " ");
       if (sub && strcasecmp(sub, "CPP") == 0) { Serial.println("@EXPORTSTART@"); exportCpp(); Serial.println("@EXPORTEND@"); }
       else if (sub && strcasecmp(sub, "CSV") == 0) { Serial.println("@EXPORTSTART@"); exportCsv(); Serial.println("@EXPORTEND@"); }
@@ -729,8 +768,10 @@ namespace {
       char* a = strtok(NULL, " ");
       char* b = strtok(NULL, " ");
       if (a && b && strcasecmp(a, "ALL") == 0 && strcasecmp(b, "CONFIRM") == 0) {
-        memset(calibGares, 0, sizeof(calibGares));
-        memset(calibTroncons, 0, sizeof(calibTroncons));
+        if (ensureCalibTables()) {
+          memset(calibGares, 0, NUM_BUSES * sizeof(CalibGareBus));
+          memset(calibTroncons, 0, NUM_BUSES * sizeof(CalibTronconBus));
+        }
         memset(armedLines, 0, sizeof(armedLines));
         reviewCode[0] = '\0';
         Serial.println("OK: toutes les donnees de calibration effacees.");
@@ -785,6 +826,36 @@ namespace {
     } else if (strcasecmp(cmd, "SETTINGSJSON") == 0) {
       Serial.print("@SETTINGS@");
       Serial.println(buildSettingsJsonString());
+    } else if (strcasecmp(cmd, "LIVEJSON") == 0) {
+      Serial.print("@LIVEJSON@{\"ok\":");
+      Serial.print((unsigned long)g_sharedData.totalPollsOk);
+      Serial.print(",\"fail\":");
+      Serial.print((unsigned long)g_sharedData.totalPollsFail);
+      Serial.print(",\"now\":");
+      Serial.print((unsigned long)time(nullptr));
+      Serial.print(",\"trips\":[");
+      if (g_dataMutex && xSemaphoreTake(g_dataMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+        for (uint8_t i = 0; i < g_sharedData.nbTrips; i++) {
+          const LiveTrip& tr = g_sharedData.trips[i];
+          if (i > 0) Serial.print(",");
+          char escTo[48], escName[24];
+          jsonEscape(tr.destination, escTo, sizeof(escTo));
+          jsonEscape(tr.tripName, escName, sizeof(escName));
+          const char* lgNom = (tr.ligne < (uint8_t)LigneId::COUNT) ? LIGNE_NOMS[tr.ligne] : "?";
+          Serial.printf("{\"ligne\":\"%s\",\"tripName\":\"%s\",\"to\":\"%s\",\"firstTime\":%lu,\"lastTime\":%lu,\"stops\":[",
+                        lgNom, escName, escTo, (unsigned long)tr.firstTime, (unsigned long)tr.lastTime);
+          for (uint8_t s = 0; s < tr.nbStops; s++) {
+            const TripStop& st = tr.stops[s];
+            const char* gCode = (st.gareIdx < NB_GARES) ? GARES[st.gareIdx].nomCourt : "?";
+            if (s > 0) Serial.print(",");
+            Serial.printf("{\"code\":\"%s\",\"arrival\":%lu,\"departure\":%lu,\"delayMin\":%d}",
+                          gCode, (unsigned long)st.arrival, (unsigned long)st.departure, (int)st.delayMin);
+          }
+          Serial.print("]}");
+        }
+        xSemaphoreGive(g_dataMutex);
+      }
+      Serial.println("]}");
     } else if (strcasecmp(cmd, "SET") == 0) {
       char* key = strtok(NULL, " ");
       char* val = strtok(NULL, " ");
@@ -1002,7 +1073,9 @@ namespace CalibTool {
     pinMode(PIN_ENCODER_B, INPUT_PULLUP);
     pinMode(PIN_ENCODER_BTN, INPUT_PULLUP);
     pinMode(PIN_BTN_NAV2, INPUT_PULLUP);
-    lastEncA = digitalRead(PIN_ENCODER_A);
+    lastEncStateCalib = ((uint8_t)(digitalRead(PIN_ENCODER_A) ? 1 : 0) << 1) |
+                        (uint8_t)(digitalRead(PIN_ENCODER_B) ? 1 : 0);
+    encQuarterStepsCalib = 0;
 
     DisplayDriver::begin();
     DisplayDriver::showText("CAL ");
@@ -1014,12 +1087,26 @@ namespace CalibTool {
   }
 
   void loop() {
-    int curA = digitalRead(PIN_ENCODER_A);
-    if (lastEncA == HIGH && curA == LOW) {
-      uint32_t now = millis();
-      if (now - lastStepCalib >= 25) {
-        lastStepCalib = now;
-        int dir = (digitalRead(PIN_ENCODER_B) == HIGH) ? 1 : -1;
+    uint8_t curState = ((uint8_t)(digitalRead(PIN_ENCODER_A) ? 1 : 0) << 1) |
+                       (uint8_t)(digitalRead(PIN_ENCODER_B) ? 1 : 0);
+    if (curState != lastEncStateCalib) {
+      encQuarterStepsCalib += CALIB_ENC_TABLE[(lastEncStateCalib << 2) | curState];
+      lastEncStateCalib = curState;
+
+      int dir = 0;
+      if (curState == 0x03) {
+        if (encQuarterStepsCalib >= 2) dir = 1;
+        else if (encQuarterStepsCalib <= -2) dir = -1;
+        encQuarterStepsCalib = 0;
+      } else if (encQuarterStepsCalib >= 4) {
+        dir = 1;
+        encQuarterStepsCalib -= 4;
+      } else if (encQuarterStepsCalib <= -4) {
+        dir = -1;
+        encQuarterStepsCalib += 4;
+      }
+
+      if (dir != 0) {
         if (!modeToutAllume) {
           ledPos = (ledPos + dir + MAX_LEDS_PER_BUS) % MAX_LEDS_PER_BUS;
           applyArmedCodesToCurrent();
@@ -1029,7 +1116,6 @@ namespace CalibTool {
         refreshPreview();
       }
     }
-    lastEncA = curA;
 
     bool encRead = (digitalRead(PIN_ENCODER_BTN) == LOW);
     if (encRead && !encBtnDown) {
@@ -1074,7 +1160,8 @@ namespace CalibTool {
   }
 
   void beginBackground() {
-    loadFromCompiledStations();
+    // Allocation paresseuse : ne réserve pas les tables de calibration en RAM
+    // tant qu'une commande de cartographie n'est pas réellement envoyée en USB.
     memset(armedLines, 0, sizeof(armedLines));
     reviewCode[0] = '\0';
   }

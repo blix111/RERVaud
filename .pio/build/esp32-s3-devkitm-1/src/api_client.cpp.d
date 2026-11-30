@@ -157,6 +157,7 @@
  .pio/libdeps/esp32-s3-devkitm-1/ArduinoJson/src/ArduinoJson.h \
  .pio/libdeps/esp32-s3-devkitm-1/ArduinoJson/src/ArduinoJson.hpp \
  .pio/libdeps/esp32-s3-devkitm-1/ArduinoJson/src/ArduinoJson/Configuration.hpp \
+ include/stations.h \
  C:/Users/jval/.platformio/packages/framework-arduinoespressif32/libraries/WiFi/src/WiFi.h \
  C:/Users/jval/.platformio/packages/framework-arduinoespressif32/cores/esp32/Print.h \
  C:/Users/jval/.platformio/packages/framework-arduinoespressif32/libraries/WiFi/src/WiFiType.h \

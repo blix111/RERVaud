@@ -155,4 +155,5 @@
  C:/Users/jval/.platformio/packages/framework-arduinoespressif32/cores/esp32/Arduino.h \
  include/button_input.h include/mode_manager.h include/display_driver.h \
  include/led_driver.h include/mode_explore.h include/mode_pax.h \
- include/mode_pmr.h include/mode_live.h
+ include/mode_pmr.h include/mode_live.h include/shared_state.h \
+ include/colors.h
