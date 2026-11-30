@@ -20,20 +20,25 @@ namespace {
     };
 
     switch (filterIdx) {
-      case 0: { // TOUS : 13 gares stratégiques couvrant les 14 lignes dans les 2 sens
-        static const uint8_t list[] = { 12, 11, 6, 13, 18, 27, 1, 3, 21, 23, 25, 5, 10 };
+      case 0: { // TOUS : 23 gares couvrant tous les nœuds + terminus des 14 lignes dans les 2 sens
+        // D'abord les grands nœuds centraux (affichage quasi complet en ~3s au démarrage),
+        // puis les terminus & branches (Bex, Aigle, Montreux, Allaman, Puidoux, Romont, Vallorbe, Le Brassus, Grandson, Morat, Avenches).
+        static const uint8_t list[] = {
+          12, 11, 13, 10, 6, 27, 3, 21, 5, 25, 23, 18,
+          17, 16, 14, 9, 2, 4, 1, 0, 26, 19, 20
+        };
         return copyList(list, sizeof(list));
       }
       case 1: { // ALLR (R1..R13)
-        static const uint8_t list[] = { 12, 11, 27, 26, 1, 0, 9, 13, 18, 3, 19, 25 };
+        static const uint8_t list[] = { 12, 11, 27, 26, 1, 0, 9, 13, 14, 16, 17, 18, 2, 3, 21, 19, 25 };
         return copyList(list, sizeof(list));
       }
       case 2: { // ALRE (RE33)
-        static const uint8_t list[] = { 6, 10, 12, 13, 16, 18 };
+        static const uint8_t list[] = { 6, 10, 12, 13, 14, 16, 18 };
         return copyList(list, sizeof(list));
       }
       case 3: { // ALLS (S5, S30, S40, S41, S52)
-        static const uint8_t list[] = { 25, 23, 21, 27, 2, 5 };
+        static const uint8_t list[] = { 25, 23, 21, 27, 2, 3, 4, 5, 19, 20 };
         return copyList(list, sizeof(list));
       }
       default: break;
@@ -41,20 +46,20 @@ namespace {
 
     uint8_t lg = filterIdx - 4;
     switch ((LigneId)lg) {
-      case LigneId::R1:   { static const uint8_t l[] = { 26, 27, 12, 13, 16, 18 }; return copyList(l, sizeof(l)); }
-      case LigneId::R2:   { static const uint8_t l[] = { 27, 12, 13, 16, 17 };     return copyList(l, sizeof(l)); }
-      case LigneId::R3:   { static const uint8_t l[] = { 1, 11, 12, 13 };          return copyList(l, sizeof(l)); }
-      case LigneId::R4:   { static const uint8_t l[] = { 0, 1, 11, 12, 13 };       return copyList(l, sizeof(l)); }
-      case LigneId::R7:   { static const uint8_t l[] = { 2, 13 };                  return copyList(l, sizeof(l)); }
-      case LigneId::R8:   { static const uint8_t l[] = { 9, 12, 3, 21, 20 };       return copyList(l, sizeof(l)); }
-      case LigneId::R9:   { static const uint8_t l[] = { 9, 12, 3, 21, 19 };       return copyList(l, sizeof(l)); }
-      case LigneId::R13:  { static const uint8_t l[] = { 27, 25 };                 return copyList(l, sizeof(l)); }
-      case LigneId::RE33: { static const uint8_t l[] = { 6, 10, 12, 13, 16, 18 };  return copyList(l, sizeof(l)); }
-      case LigneId::S5:   { static const uint8_t l[] = { 25, 20, 23 };             return copyList(l, sizeof(l)); }
-      case LigneId::S30:  { static const uint8_t l[] = { 27, 21, 5 };              return copyList(l, sizeof(l)); }
+      case LigneId::R1:   { static const uint8_t l[] = { 26, 27, 12, 13, 14, 16, 17, 18 }; return copyList(l, sizeof(l)); }
+      case LigneId::R2:   { static const uint8_t l[] = { 26, 27, 12, 13, 14, 16, 17 };     return copyList(l, sizeof(l)); }
+      case LigneId::R3:   { static const uint8_t l[] = { 1, 11, 12, 13 };                  return copyList(l, sizeof(l)); }
+      case LigneId::R4:   { static const uint8_t l[] = { 0, 1, 11, 12, 13 };               return copyList(l, sizeof(l)); }
+      case LigneId::R7:   { static const uint8_t l[] = { 3, 2, 13 };                       return copyList(l, sizeof(l)); }
+      case LigneId::R8:   { static const uint8_t l[] = { 9, 10, 12, 2, 3, 21 };            return copyList(l, sizeof(l)); }
+      case LigneId::R9:   { static const uint8_t l[] = { 9, 10, 12, 2, 3, 21, 20, 19 };    return copyList(l, sizeof(l)); }
+      case LigneId::R13:  { static const uint8_t l[] = { 27, 25 };                         return copyList(l, sizeof(l)); }
+      case LigneId::RE33: { static const uint8_t l[] = { 6, 10, 12, 13, 14, 16, 18 };      return copyList(l, sizeof(l)); }
+      case LigneId::S5:   { static const uint8_t l[] = { 25, 24, 20, 19, 23 };             return copyList(l, sizeof(l)); }
+      case LigneId::S30:  { static const uint8_t l[] = { 27, 22, 21, 5 };                  return copyList(l, sizeof(l)); }
       case LigneId::S40:
-      case LigneId::S41:  { static const uint8_t l[] = { 2, 3, 5 };                return copyList(l, sizeof(l)); }
-      case LigneId::S52:  { static const uint8_t l[] = { 21, 24, 23 };             return copyList(l, sizeof(l)); }
+      case LigneId::S41:  { static const uint8_t l[] = { 12, 2, 3, 4, 5 };                 return copyList(l, sizeof(l)); }
+      case LigneId::S52:  { static const uint8_t l[] = { 21, 20, 19, 24, 23 };             return copyList(l, sizeof(l)); }
       default: {
         static const uint8_t l[] = { 12, 11, 6, 13, 18, 27 };
         return copyList(l, sizeof(l));
@@ -67,6 +72,7 @@ namespace {
   //   et met à jour les horaires/retards des arrêts communs et suivants.
   void mergeTrip(const LiveTrip& in, uint32_t now) {
     if (in.nbStops == 0) return;
+    if (in.lastTime + 180 < now) return; // déjà terminée
 
     int matchIdx = -1;
     for (uint8_t i = 0; i < g_sharedData.nbTrips; i++) {
@@ -80,15 +86,20 @@ namespace {
     }
 
     if (matchIdx < 0) {
+      // N'encombre pas la table avec des courses qui ne partent que dans > 45 min
+      // (fréquent sur les petites gares comme Vallorbe ou Payerne).
+      if (in.firstTime > now + 2700) return;
+
       if (g_sharedData.nbTrips < MAX_LIVE_TRIPS) {
         g_sharedData.trips[g_sharedData.nbTrips++] = in;
       } else {
-        // Table pleine : remplace la course dont le dernier horaire est le plus lointain dans le futur
+        // Table pleine : évince la course non-active la plus lointaine dans le futur
         int victim = -1;
-        uint32_t maxLast = in.lastTime;
+        uint32_t maxFirst = in.firstTime;
         for (uint8_t i = 0; i < g_sharedData.nbTrips; i++) {
-          if (g_sharedData.trips[i].lastTime > maxLast && g_sharedData.trips[i].firstTime > now + 600) {
-            maxLast = g_sharedData.trips[i].lastTime;
+          if (g_sharedData.trips[i].firstTime > now + 180 &&
+              g_sharedData.trips[i].firstTime > maxFirst) {
+            maxFirst = g_sharedData.trips[i].firstTime;
             victim = i;
           }
         }
@@ -203,19 +214,24 @@ void taskCore0Network(void* param) {
       forcedGareIdx = (uint8_t)forceReq;
     }
 
-    uint32_t fastMs = g_settings.pollFastMs ? g_settings.pollFastMs : 20;
-    uint32_t normMs = g_settings.pollNormalMs ? g_settings.pollNormalMs : 150;
+    uint32_t fastMs = g_settings.pollFastMs ? g_settings.pollFastMs : 60;
+    if (fastMs < 60) fastMs = 60;
+    uint32_t normMs = g_settings.pollNormalMs ? g_settings.pollNormalMs : 2200;
+    if (normMs < 2200) normMs = 2200; // ~55s/cycle de 23 gares (respecte quota 10 080 req/j search.ch)
     uint32_t interval = initialSweepDone ? normMs : fastMs;
+    if (failStreak > 0) {
+      uint32_t backoff = (uint32_t)failStreak * 1500;
+      if (backoff > 8000) backoff = 8000;
+      if (interval < backoff) interval = backoff;
+    }
     if (WifiManager::isWebActive() && !hasForcedSingle && interval < 600) {
       interval = 600;
     }
 
     bool readyForPoll = WifiManager::isConnected() && NtpTime::isSynced() &&
-                        (hasForcedSingle || (pollListLen > 0 && millis() - lastPoll >= interval));
+                        (hasForcedSingle || (pollListLen > 0 && (lastPoll == 0 || millis() - lastPoll >= interval)));
 
     if (readyForPoll) {
-      lastPoll = millis();
-
       uint8_t gareIdx = forcedGareIdx;
       if (!hasForcedSingle) {
         if (pollIdx >= pollListLen) {
@@ -227,8 +243,9 @@ void taskCore0Network(void* param) {
       if (gareIdx >= NB_GARES || !GARES[gareIdx].pivotAPI) continue;
 
       uint8_t cnt = 0;
-      // I/O HTTPS hors mutex
+      // I/O HTTP hors mutex
       bool ok = ApiClient::fetchStationTrips(GARES[gareIdx].nomAPI, s_fetchTmp, MAX_FETCH_TRIPS, &cnt);
+      lastPoll = millis();
 
       if (xSemaphoreTake(g_dataMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
         if (ok) {

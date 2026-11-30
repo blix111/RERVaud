@@ -21,7 +21,10 @@ void taskCore0Web(void* param) {
 
 void setup() {
   Serial.begin(115200);
-  Serial.setTxTimeoutMs(0); // Évite tout blocage USB CDC natif ESP32-S3 si DTR non actif
+  // IMPORTANT : ne JAMAIS mettre 0 sur ESP32-S3 (Arduino-ESP32 3.1.1 HWCDC::write()
+  // fait `uint32_t tries = tx_timeout_ms; tries--;` -> underflow 0xFFFFFFFF = blocage 49 jours
+  // dès que le tampon USB TX de 256 octets est plein sans moniteur série ouvert !).
+  Serial.setTxTimeoutMs(10);
   delay(1500);
 
   pinMode(PIN_BTN_NAV2, INPUT_PULLUP);

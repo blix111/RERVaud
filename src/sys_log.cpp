@@ -77,8 +77,10 @@ namespace SysLog {
     if (g_count < LOG_CAPACITY) g_count++;
     portEXIT_CRITICAL(&g_logMux);
 
-    Serial.printf("[%lu.%01lu][%s] %s\n", (unsigned long)(now / 1000),
-                  (unsigned long)((now % 1000) / 100), levelTag(lvl), buf);
+    if (Serial) {
+      Serial.printf("[%lu.%01lu][%s] %s\n", (unsigned long)(now / 1000),
+                    (unsigned long)((now % 1000) / 100), levelTag(lvl), buf);
+    }
   }
 
   void clear() {

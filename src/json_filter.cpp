@@ -2,19 +2,20 @@
 
 JsonDocument buildStationboardFilter() {
   JsonDocument filter;
-  JsonObject sb = filter["stationboard"].add<JsonObject>();
-  sb["name"] = true;
-  sb["category"] = true;
-  sb["number"] = true;
-  sb["to"] = true;
-  sb["stop"]["departure"] = true;
-  sb["stop"]["delay"] = true;
-  JsonObject pl = sb["passList"].add<JsonObject>();
-  pl["station"]["name"] = true;
-  pl["arrival"] = true;
-  pl["departure"] = true;
-  pl["delay"] = true;
-  pl["prognosis"]["arrival"] = true;
-  pl["prognosis"]["departure"] = true;
+  JsonObject c = filter["connections"].add<JsonObject>();
+  c["time"] = true;
+  c["*G"] = true;
+  c["*L"] = true;
+  c["*Z"] = true;
+  c["line"] = true;
+  c["dep_delay"] = true;
+  c["arr_delay"] = true;
+  c["terminal"]["name"] = true;
+  JsonObject s = c["subsequent_stops"].add<JsonObject>();
+  s["name"] = true;
+  s["arr"] = true;
+  s["dep"] = true;
+  s["arr_delay"] = true;
+  s["dep_delay"] = true;
   return filter;
 }

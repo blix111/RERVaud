@@ -94,8 +94,8 @@ namespace {
     { (uint8_t)LigneId::R2,   {26, 27, 11, 12, 13, 14, 15, 16, 17, 18}, 10 },
     { (uint8_t)LigneId::R3,   {1, 11, 12, 13}, 4 },
     { (uint8_t)LigneId::R4,   {0, 1, 11, 12, 13}, 5 },
-    { (uint8_t)LigneId::R7,   {2, 13}, 2 },
-    { (uint8_t)LigneId::R8,   {9, 10, 11, 12, 2, 3, 21, 20}, 8 },
+    { (uint8_t)LigneId::R7,   {3, 2, 13}, 3 },
+    { (uint8_t)LigneId::R8,   {9, 10, 11, 12, 2, 3, 21}, 7 },
     { (uint8_t)LigneId::R9,   {9, 10, 11, 12, 2, 3, 21, 20, 19}, 9 },
     { (uint8_t)LigneId::R13,  {27, 26, 25}, 3 },
     { (uint8_t)LigneId::RE33, {6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18}, 13 },
@@ -103,8 +103,8 @@ namespace {
     { (uint8_t)LigneId::S5,   {20, 19, 23, 28}, 4 },
     { (uint8_t)LigneId::S30,  {27, 22, 21}, 3 },
     { (uint8_t)LigneId::S30,  {27, 5}, 2 },
-    { (uint8_t)LigneId::S40,  {2, 3, 4, 5}, 4 },
-    { (uint8_t)LigneId::S41,  {2, 3, 4, 5}, 4 },
+    { (uint8_t)LigneId::S40,  {12, 2, 3, 4, 5}, 5 },
+    { (uint8_t)LigneId::S41,  {12, 2, 3, 4, 5}, 5 },
     { (uint8_t)LigneId::S52,  {21, 20, 19, 23, 28}, 5 },
     { (uint8_t)LigneId::S52,  {24, 23, 28}, 3 },
   };
@@ -178,6 +178,28 @@ namespace {
         }
       }
       if (gareA == 11) {
+        for (uint8_t i = 0; i < n / 2; i++) {
+          LedRef tmp = out[i]; out[i] = out[n - 1 - i]; out[n - 1 - i] = tmp;
+        }
+      }
+      return n;
+    }
+
+    // Cas particulier : KERZ(23) ({3,10}) <-> HORS(28) ({3,249} virtuel côté Berne) :
+    // LEDs physiques {3,9} (juste après Kerzers) -> {3,0} (bord PCB vers Berne)
+    if ((gareA == 23 && gareB == 28) || (gareA == 28 && gareB == 23)) {
+      for (uint8_t t = 0; t < NB_TRONCONS && n < maxLeds; t++) {
+        for (uint8_t l = 0; l < TRONCONS[t].nbLignes; l++) {
+          uint8_t a = TRONCONS[t].lignes[l].idxGareAmont;
+          uint8_t v = TRONCONS[t].lignes[l].idxGareAval;
+          if ((a == 23 && v == 28) || (a == 28 && v == 23)) {
+            out[n++] = TRONCONS[t].led;
+            break;
+          }
+        }
+      }
+      // Dans TRONCONS[], les index sont 0..9 : 0 est côté HORS/Berne, 9 est juste après KERZ(10)
+      if (gareA == 23) {
         for (uint8_t i = 0; i < n / 2; i++) {
           LedRef tmp = out[i]; out[i] = out[n - 1 - i]; out[n - 1 - i] = tmp;
         }
@@ -323,7 +345,8 @@ namespace {
               uint32_t elapsed  = (now > startT) ? (now - startT) : 0;
               uint8_t ledIdx = (totalDur > 0) ? (uint8_t)((elapsed * nbLeds) / totalDur) : 0;
               if (ledIdx >= nbLeds) ledIdx = nbLeds - 1;
-              addActiveTrainLed(pathLeds[ledIdx], tr.ligne, stB.delayMin, tr.cancelled,
+              int16_t segDelay = (stA.delayMin > stB.delayMin) ? stA.delayMin : stB.delayMin;
+              addActiveTrainLed(pathLeds[ledIdx], tr.ligne, segDelay, tr.cancelled,
                                 stA.gareIdx, stB.gareIdx, tr.destination);
             }
             break;

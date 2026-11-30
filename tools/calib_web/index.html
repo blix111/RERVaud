@@ -764,7 +764,7 @@ const INITIAL_GARES = [
   { idx:25, code:"NEUC", api:"Neuchatel",         bus:3, index:26, pivot:true },
   { idx:26, code:"GRAN", api:"Grandson",          bus:3, index:37, pivot:true },
   { idx:27, code:"YVER", api:"Yverdon-les-Bains", bus:3, index:39, pivot:true },
-  { idx:28, code:"HORS", api:"",                  bus:3, index:9,  pivot:false }
+  { idx:28, code:"HORS", api:"",                  bus:3, index:249, pivot:false }
 ];
 
 // Génération de la table des tronçons initiale identique à stations.cpp
@@ -779,8 +779,8 @@ function buildInitialTroncons() {
   addRange(0, 1, 10,  [{code:"R4", amont:"BRAS", aval:"VALL"}]);
   addRange(0, 12, 21, [{code:"R3", amont:"VALL", aval:"RENE"}, {code:"R4", amont:"VALL", aval:"RENE"}]);
   addRange(0, 22, 30, [{code:"R1", amont:"YVER", aval:"RENE"}, {code:"R2", amont:"YVER", aval:"RENE"}, {code:"R3", amont:"VALL", aval:"RENE"}, {code:"R4", amont:"VALL", aval:"RENE"}]);
-  addRange(0, 31, 41, [{code:"R8", amont:"LAUS", aval:"PUID"}, {code:"R9", amont:"LAUS", aval:"PUID"}]);
-  addRange(0, 43, 44, [{code:"R8", amont:"PUID", aval:"PALE"}, {code:"R9", amont:"PUID", aval:"PALE"}, {code:"S40", amont:"PUID", aval:"PALE"}, {code:"S41", amont:"PUID", aval:"PALE"}]);
+  addRange(0, 31, 41, [{code:"R8", amont:"LAUS", aval:"PUID"}, {code:"R9", amont:"LAUS", aval:"PUID"}, {code:"S40", amont:"LAUS", aval:"PUID"}, {code:"S41", amont:"LAUS", aval:"PUID"}]);
+  addRange(0, 43, 44, [{code:"R7", amont:"PUID", aval:"PALE"}, {code:"R8", amont:"PUID", aval:"PALE"}, {code:"R9", amont:"PUID", aval:"PALE"}, {code:"S40", amont:"PUID", aval:"PALE"}, {code:"S41", amont:"PUID", aval:"PALE"}]);
   addRange(0, 46, 46, [{code:"S40", amont:"ROMO", aval:"PALE"}, {code:"S41", amont:"ROMO", aval:"PALE"}, {code:"R8", amont:"PALE", aval:"PAYE"}, {code:"R9", amont:"PALE", aval:"PAYE"}]);
   addRange(0, 47, 55, [{code:"S40", amont:"ROMO", aval:"PALE"}, {code:"S41", amont:"ROMO", aval:"PALE"}]);
   addRange(0, 57, 63, [{code:"S40", amont:"FRIB", aval:"ROMO"}, {code:"S41", amont:"FRIB", aval:"ROMO"}]);
@@ -803,17 +803,17 @@ function buildInitialTroncons() {
   // Bus 2
   addRange(2, 0, 2,   [{code:"S5", amont:"MORA", aval:"KERZ"}, {code:"S52", amont:"MORA", aval:"KERZ"}]);
   addRange(2, 4, 6,   [{code:"R9", amont:"AVEN", aval:"MORA"}, {code:"S5", amont:"AVEN", aval:"MORA"}, {code:"S52", amont:"AVEN", aval:"MORA"}]);
-  addRange(2, 8, 8,   [{code:"R8", amont:"PAYE", aval:"AVEN"}, {code:"R9", amont:"PAYE", aval:"AVEN"}, {code:"S52", amont:"PAYE", aval:"AVEN"}]);
+  addRange(2, 8, 8,   [{code:"R9", amont:"PAYE", aval:"AVEN"}, {code:"S52", amont:"PAYE", aval:"AVEN"}]);
   addRange(2, 10, 10, [{code:"R8", amont:"PALE", aval:"PAYE"}, {code:"R9", amont:"PALE", aval:"PAYE"}, {code:"S30", amont:"ESTA", aval:"PAYE"}]);
   addRange(2, 11, 17, [{code:"S30", amont:"ESTA", aval:"PAYE"}]);
   addRange(2, 19, 24, [{code:"S30", amont:"YVER", aval:"ESTA"}]);
   addRange(2, 25, 28, [{code:"R7", amont:"PUID", aval:"VEVE"}]);
   // Bus 3
-  addRange(3, 0, 8,   [{code:"S5", amont:"KERZ", aval:"HORS"}, {code:"S52", amont:"KERZ", aval:"HORS"}]);
+  addRange(3, 0, 9,   [{code:"S5", amont:"KERZ", aval:"HORS"}, {code:"S52", amont:"KERZ", aval:"HORS"}]);
   addRange(3, 11, 16, [{code:"S5", amont:"KERZ", aval:"INS"}, {code:"S52", amont:"KERZ", aval:"INS"}]);
   addRange(3, 18, 25, [{code:"S5", amont:"INS",  aval:"NEUC"}]);
   addRange(3, 27, 36, [{code:"R13", amont:"GRAN", aval:"NEUC"}]);
-  addRange(3, 38, 38, [{code:"R1", amont:"GRAN", aval:"YVER"}, {code:"R13", amont:"YVER", aval:"GRAN"}]);
+  addRange(3, 38, 38, [{code:"R1", amont:"GRAN", aval:"YVER"}, {code:"R2", amont:"GRAN", aval:"YVER"}, {code:"R13", amont:"YVER", aval:"GRAN"}]);
   addRange(3, 40, 52, [{code:"R1", amont:"YVER", aval:"RENE"}, {code:"R2", amont:"YVER", aval:"RENE"}]);
   return list;
 }
@@ -1088,8 +1088,8 @@ const LINE_CHAINS = [
   { ligne:"R2",   gares:["GRAN","YVER","RENE","LAUS","VEVE","MONT","VILL","AIGL","BEX","STMA"] },
   { ligne:"R3",   gares:["VALL","RENE","LAUS","VEVE"] },
   { ligne:"R4",   gares:["BRAS","VALL","RENE","LAUS","VEVE"] },
-  { ligne:"R7",   gares:["PUID","VEVE"] },
-  { ligne:"R8",   gares:["ALLA","MORG","RENE","LAUS","PUID","PALE","PAYE","AVEN"] },
+  { ligne:"R7",   gares:["PALE","PUID","VEVE"] },
+  { ligne:"R8",   gares:["ALLA","MORG","RENE","LAUS","PUID","PALE","PAYE"] },
   { ligne:"R9",   gares:["ALLA","MORG","RENE","LAUS","PUID","PALE","PAYE","AVEN","MORA"] },
   { ligne:"R13",  gares:["YVER","GRAN","NEUC"] },
   { ligne:"RE33", gares:["NYON","GLAN","ROLL","ALLA","MORG","RENE","LAUS","VEVE","MONT","VILL","AIGL","BEX","STMA"] },
@@ -1097,8 +1097,8 @@ const LINE_CHAINS = [
   { ligne:"S5",   gares:["AVEN","MORA","KERZ","HORS"] },
   { ligne:"S30",  gares:["YVER","ESTA","PAYE"] },
   { ligne:"S30",  gares:["YVER","FRIB"] },
-  { ligne:"S40",  gares:["PUID","PALE","ROMO","FRIB"] },
-  { ligne:"S41",  gares:["PUID","PALE","ROMO","FRIB"] },
+  { ligne:"S40",  gares:["LAUS","PUID","PALE","ROMO","FRIB"] },
+  { ligne:"S41",  gares:["LAUS","PUID","PALE","ROMO","FRIB"] },
   { ligne:"S52",  gares:["PAYE","AVEN","MORA","KERZ","HORS"] },
   { ligne:"S52",  gares:["INS","KERZ","HORS"] }
 ];
@@ -1155,6 +1155,15 @@ function getOrderedSegmentLedsJs(codeA, codeB) {
       }
     }
     if (codeA === "RENE") leds.reverse();
+    return leds;
+  }
+  if ((codeA === "KERZ" && codeB === "HORS") || (codeA === "HORS" && codeB === "KERZ")) {
+    // Bus 3 : LED 9 juste après KERZ (10) -> LED 0 (bord PCB vers Berne/HORS)
+    leds = troncons
+      .filter(t => t.bus === 3 && t.lignes.some(l => (l.amont === "KERZ" && l.aval === "HORS") || (l.amont === "HORS" && l.aval === "KERZ")))
+      .sort((a, b) => a.index - b.index)
+      .map(t => ({ bus: t.bus, index: t.index }));
+    if (codeA === "KERZ") leds.reverse();
     return leds;
   }
   for (const t of troncons) {

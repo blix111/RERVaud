@@ -632,11 +632,23 @@ function renderModeCtrl(d) {
   document.querySelectorAll('.mbtn').forEach(b => b.classList.toggle('active', parseInt(b.dataset.m,10) === m));
 
   if (m === 4) { // MODE LIGNE
-    ttl.textContent = 'Mode Ligne \u2014 Choix & Carrousel';
+    ttl.textContent = 'Mode Ligne \u2014 Choix, Carrousel & Serpentin';
     let h = '<button type="button" class="btn btn-full ' + (d.isCarousel ? 'btn-red' : '') + '" onclick="sendModeCtrl({action:\'explore_carousel\'},\'Carrousel activ\\u00e9\')">' +
             (d.isCarousel ? 'Carrousel AUTO actif (' + d.carouselSec + ' s) \u2022 ' + esc(d.activeName) : 'Lancer le Carrousel AUTO (' + d.carouselSec + ' s)') + '</button>';
     h += '<div class="field" style="margin-top:11px;margin-bottom:4px"><label>Intervalle Carrousel <b id="vMcCar">' + d.carouselSec + ' s</b></label>' +
          '<input type="range" min="1" max="60" value="' + d.carouselSec + '" oninput="document.getElementById(\'vMcCar\').textContent=this.value+\' s\';document.getElementById(\'vCar\').textContent=this.value+\' s\';document.getElementById(\'rCar\').value=this.value" onchange="postQuick({carouselSec:this.value})"></div>';
+    const spOn = !!d.serpentin;
+    const spLp = !!d.serpentinLoop;
+    const spMs = d.serpentinMs || 45;
+    h += '<div class="subttl">Effet Serpentin (tra&icirc;n&eacute;e LED par LED)</div>';
+    h += '<div class="btn-row" style="margin-bottom:8px">' +
+         '<button type="button" class="btn btn-sm ' + (spOn ? 'btn-red' : '') + '" onclick="sendModeCtrl({action:\'explore_serpentin\',enabled:' + (spOn ? 0 : 1) + '},' + (spOn ? '\'Serpentin d\\u00e9sactiv\\u00e9\'' : '\'Serpentin activ\\u00e9\'') + ')">' +
+         (spOn ? 'Serpentin : ON' : 'Serpentin : OFF') + '</button>' +
+         '<button type="button" class="btn btn-sm ' + (spOn && spLp ? 'btn-red' : '') + '" onclick="sendModeCtrl({action:\'explore_serpentin\',enabled:1,loop:' + (spLp ? 0 : 1) + '},' + (spLp ? '\'Boucle d\\u00e9sactiv\\u00e9e\'' : '\'Serpentin en boucle\'') + ')">' +
+         (spLp ? 'Boucle : ON' : 'Boucle : OFF') + '</button>' +
+         '<button type="button" class="btn btn-sm" onclick="sendModeCtrl({action:\'explore_serpentin\',enabled:1,replay:1},\'Serpentin relanc\\u00e9\')">Rejouer</button></div>';
+    h += '<div class="field" style="margin-bottom:4px"><label>Vitesse Serpentin (rapide &harr; lent) <b id="vSerp">' + spMs + ' ms/LED</b></label>' +
+         '<input type="range" min="15" max="300" step="5" value="' + spMs + '" oninput="document.getElementById(\'vSerp\').textContent=this.value+\' ms/LED\'" onchange="sendModeCtrl({action:\'explore_serpentin\',enabled:1,ms:this.value},\'Vitesse \'+this.value+\' ms/LED\')"></div>';
     h += '<div class="subttl">Choisir une ligne</div><div class="line-grid">';
     (d.lines || []).forEach(l => {
       const act = (!d.isCarousel && d.activeLigne === l.idx);
@@ -1275,7 +1287,7 @@ window.addEventListener('DOMContentLoaded', () => {
     Mode cur = (Mode)g_currentMode.load();
     size_t pos = 0;
     g_jsonBuf[0] = '\0';
-    char tmp[160];
+    char tmp[224];
 
     if (cur == Mode::EXPLORE) {
       ModeExplore::WebState st;
@@ -1284,10 +1296,13 @@ window.addEventListener('DOMContentLoaded', () => {
                                ? LIGNE_NOMS[st.activeLigneIdx] : "?";
       snprintf(tmp, sizeof(tmp),
                "{\"mode\":4,\"isCarousel\":%s,\"activeLigne\":%u,\"activeName\":\"%s\","
-               "\"selectedGare\":%d,\"carouselSec\":%u,\"lines\":",
+               "\"selectedGare\":%d,\"carouselSec\":%u,\"serpentin\":%s,\"serpentinLoop\":%s,\"serpentinMs\":%u,\"lines\":",
                st.isCarousel ? "true" : "false",
                (unsigned)st.activeLigneIdx, activeName,
-               (int)st.selectedGareIdx, (unsigned)st.carouselSec);
+               (int)st.selectedGareIdx, (unsigned)st.carouselSec,
+               st.serpentinEnabled ? "true" : "false",
+               st.serpentinLoop ? "true" : "false",
+               (unsigned)st.serpentinMs);
       appendRaw(g_jsonBuf, sizeof(g_jsonBuf), pos, tmp);
       appendLinesJson(g_jsonBuf, sizeof(g_jsonBuf), pos);
 
@@ -1414,6 +1429,14 @@ window.addEventListener('DOMContentLoaded', () => {
       int idx = server->arg("idx").toInt();
       if ((Mode)g_currentMode.load() != Mode::EXPLORE) g_requestedMode.store((int8_t)Mode::EXPLORE);
       ModeExplore::requestSelectGare((int8_t)idx);
+    } else if (act == "explore_serpentin") {
+      int8_t en = server->hasArg("enabled") ? (int8_t)(server->arg("enabled").toInt() ? 1 : 0) : -1;
+      int8_t lp = server->hasArg("loop") ? (int8_t)(server->arg("loop").toInt() ? 1 : 0) : -1;
+      int16_t ms = server->hasArg("ms") ? (int16_t)server->arg("ms").toInt() : -1;
+      bool rep = server->hasArg("replay") && (server->arg("replay").toInt() != 0);
+      if ((Mode)g_currentMode.load() != Mode::EXPLORE) g_requestedMode.store((int8_t)Mode::EXPLORE);
+      ModeExplore::requestSetSerpentin(en, ms, rep, lp);
+      SysLog::logf(SysLog::Level::INFO, "Mode Ligne Serpentin (Web) -> en=%d loop=%d ms=%d", (int)en, (int)lp, (int)ms);
     } else if (act == "live_train") {
       int idx = server->arg("idx").toInt();
       Mode cur = (Mode)g_currentMode.load();

@@ -5,30 +5,40 @@
 #include "stations.h"
 #include "sys_log.h"
 #include <WiFi.h>
-#include <WiFiClientSecure.h>
+#include <WiFiClient.h>
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
 #include <string.h>
 #include <strings.h>
 
 namespace {
-  // Client TLS et HTTPClient statiques réutilisés en Keep-Alive (évite ~900 ms de
-  // handshake TLS à chaque gare).
-  WiFiClientSecure secureClient;
+  // Client HTTP direct (transport.opendata.ch sert l'API publique en HTTP 200 sans
+  // redirection : ~6x plus rapide que TLS, +50 Ko de heap libre et évite les blocages
+  // mbedTLS/NetworkClientSecure d'Arduino-ESP32 3.1.1).
+  WiFiClient tcpClient;
   HTTPClient http;
-  bool clientReady = false;
 
-  // "2026-11-18T19:45:00+0100" -> epoch (heure locale CET/CEST via mktime)
+  // "2026-11-30 15:28:00" ou "2026-11-30T15:28:00+0100" -> epoch (heure locale CET/CEST via mktime)
   uint32_t parseIso(const char* s) {
     if (!s || !s[0]) return 0;
     int Y, M, D, h, m, sec;
-    if (sscanf(s, "%d-%d-%dT%d:%d:%d", &Y, &M, &D, &h, &m, &sec) != 6) return 0;
+    if (sscanf(s, "%d-%d-%d%*c%d:%d:%d", &Y, &M, &D, &h, &m, &sec) != 6) return 0;
     struct tm t = {};
     t.tm_year = Y - 1900; t.tm_mon = M - 1; t.tm_mday = D;
     t.tm_hour = h; t.tm_min = m; t.tm_sec = sec;
     t.tm_isdst = -1;
     time_t ep = mktime(&t);
     return (ep > 0) ? (uint32_t)ep : 0;
+  }
+
+  // Parse un champ de retard search.ch ("+0", "+35", "-1", "X" = supprimé)
+  int16_t parseDelayStr(const char* s, bool* outCancelled) {
+    if (!s || !s[0]) return 0;
+    if (s[0] == 'X' || s[0] == 'x') {
+      if (outCancelled) *outCancelled = true;
+      return 0;
+    }
+    return (int16_t)atoi(s);
   }
 
   uint8_t ligneFromCode(const char* code) {
@@ -190,13 +200,8 @@ namespace ApiClient {
     if (WiFi.status() != WL_CONNECTED) return false;
 
     uint32_t tStart = millis();
-    if (!clientReady) {
-      secureClient.setInsecure(); // API publique en lecture seule
-      secureClient.setTimeout(12);
-      http.setReuse(true);        // Réutilise la session TLS entre les requêtes
-      http.setTimeout(12000);
-      clientReady = true;
-    }
+    tcpClient.stop();
+    tcpClient.setTimeout(8000);
 
     // Encodage minimal du nom de gare (espaces)
     char station[64];
@@ -207,9 +212,9 @@ namespace ApiClient {
     }
     station[k] = '\0';
 
-    // Lookback adaptatif : 10 min dans les grands nœuds chargés (Lausanne, Renens, Morges, Vevey,
-    // Nyon, Fribourg, Neuchâtel) pour que `limit` ne coupe jamais avant `now` ; 25 min ailleurs
-    // pour couvrir les longs tronçons (Yverdon-Renens, Vallorbe-Renens, Palézieux-Payerne...).
+    // Lookback adaptatif : 12 min dans les grands nœuds chargés (Lausanne, Renens, Morges, Vevey,
+    // Nyon, Fribourg, Neuchâtel) pour que `limit` ne coupe pas avant `now` ; 35 min ailleurs
+    // pour couvrir les longs tronçons sans arrêt PCB (Le Brassus-Vallorbe, Vallorbe-Renens, Yverdon-Renens...).
     uint8_t limit = g_settings.apiLimit ? g_settings.apiLimit : 22;
     if (limit < 16) limit = 16;
     if (limit > 24) limit = 24;
@@ -221,36 +226,34 @@ namespace ApiClient {
                      (strcasestr(stationApiName, "Nyon") != nullptr) ||
                      (strcasestr(stationApiName, "Fribourg") != nullptr) ||
                      (strcasestr(stationApiName, "Neuch") != nullptr);
-    int lookbackMin = isBusyHub ? 10 : 25;
+    int lookbackMin = isBusyHub ? 12 : 35;
     time_t lookback = time(nullptr) - lookbackMin * 60;
     struct tm tmLb;
     localtime_r(&lookback, &tmLb);
-    char dtStr[28];
-    snprintf(dtStr, sizeof(dtStr), "%04d-%02d-%02d%%20%02d%%3A%02d",
-             tmLb.tm_year + 1900, tmLb.tm_mon + 1, tmLb.tm_mday,
+    char dateStr[16], timeStr[12];
+    snprintf(dateStr, sizeof(dateStr), "%04d-%02d-%02d",
+             tmLb.tm_year + 1900, tmLb.tm_mon + 1, tmLb.tm_mday);
+    snprintf(timeStr, sizeof(timeStr), "%02d%%3A%02d",
              tmLb.tm_hour, tmLb.tm_min);
 
     char url[512];
     snprintf(url, sizeof(url),
-             "https://transport.opendata.ch/v1/stationboard?station=%s&limit=%u"
-             "&datetime=%s"
-             "&transportations%%5B%%5D=train"
-             "&fields%%5B%%5D=stationboard/name"
-             "&fields%%5B%%5D=stationboard/category"
-             "&fields%%5B%%5D=stationboard/number"
-             "&fields%%5B%%5D=stationboard/to"
-             "&fields%%5B%%5D=stationboard/stop/departure"
-             "&fields%%5B%%5D=stationboard/stop/delay"
-             "&fields%%5B%%5D=stationboard/passList",
-             station, (unsigned)limit, dtStr);
+             "http://search.ch/timetable/api/stationboard.json?stop=%s&limit=%u"
+             "&date=%s&time=%s"
+             "&show_delays=1&show_subsequent_stops=1&transportation_types=train",
+             station, (unsigned)limit, dateStr, timeStr);
 
     char shortUrl[180];
     snprintf(shortUrl, sizeof(shortUrl),
-             "https://transport.opendata.ch/v1/stationboard?station=%s&limit=%u&datetime=%s",
-             station, (unsigned)limit, dtStr);
+             "http://search.ch/timetable/api/stationboard.json?stop=%s&limit=%u&date=%s&time=%s",
+             station, (unsigned)limit, dateStr, timeStr);
 
+    http.setReuse(false);
     http.useHTTP10(true);
-    if (!http.begin(secureClient, url)) {
+    http.setConnectTimeout(5000);
+    http.setTimeout(8000);
+    if (!http.begin(tcpClient, url)) {
+      tcpClient.stop();
       uint16_t dt = (uint16_t)(millis() - tStart);
       SysLog::setLastApiCall(stationApiName, shortUrl, -1, dt, 0, false);
       SysLog::logf(SysLog::Level::ERR, "API %s: http.begin FAIL (%ums)", stationApiName, (unsigned)dt);
@@ -263,6 +266,7 @@ namespace ApiClient {
       SysLog::setLastApiCall(stationApiName, shortUrl, code, dt, 0, false);
       SysLog::logf(SysLog::Level::ERR, "API %s: HTTP %d (%ums)", stationApiName, code, (unsigned)dt);
       http.end();
+      tcpClient.stop();
       return false;
     }
 
@@ -272,6 +276,7 @@ namespace ApiClient {
     DeserializationError err = deserializeJson(doc, reader,
                                                DeserializationOption::Filter(filter));
     http.end();
+    tcpClient.stop();
     if (err) {
       uint16_t dt = (uint16_t)(millis() - tStart);
       SysLog::setLastApiCall(stationApiName, shortUrl, code, dt, 0, false);
@@ -280,80 +285,89 @@ namespace ApiClient {
       return false;
     }
 
+    int polledGareIdx = matchPassStationToGareIdx(stationApiName);
     uint8_t n = 0;
-    for (JsonObject e : doc["stationboard"].as<JsonArray>()) {
+    for (JsonObject e : doc["connections"].as<JsonArray>()) {
       if (n >= maxOut) break;
 
-      const char* cat  = e["category"] | "";
-      const char* num  = e["number"] | "";
-      const char* to   = e["to"] | "";
-      const char* name = e["name"] | "";
+      const char* cat  = e["*G"] | "";
+      const char* num  = e["*L"] | "";
+      const char* zNum = e["*Z"] | "";
+      const char* line = e["line"] | "";
+      const char* to   = e["terminal"]["name"] | "";
 
       uint8_t lg = resolveLine(cat, num);
+      if (lg == 0xFF && line[0]) lg = ligneFromCode(line);
       if (lg == 0xFF) continue;
 
-      int polledGareIdx = matchPassStationToGareIdx(stationApiName);
       if (polledGareIdx >= 0 && !isGareOnLine(lg, (uint8_t)polledGareIdx)) continue;
 
       LiveTrip& tr = out[n];
       memset(&tr, 0, sizeof(tr));
       tr.ligne = lg;
       tr.cancelled = false;
-      if (name[0]) {
-        strlcpy(tr.tripName, name, sizeof(tr.tripName));
+      if (zNum[0]) {
+        strlcpy(tr.tripName, zNum, sizeof(tr.tripName));
       } else {
         snprintf(tr.tripName, sizeof(tr.tripName), "%s%s", cat, num);
       }
       strlcpy(tr.destination, to, sizeof(tr.destination));
 
-      int16_t baseDelay = (int16_t)(e["stop"]["delay"] | 0);
-      uint32_t stopDep = parseIso(e["stop"]["departure"] | (const char*)nullptr);
+      bool rootCancelled = false;
+      int16_t depD0 = parseDelayStr(e["dep_delay"] | (const char*)nullptr, &rootCancelled);
+      int16_t arrD0 = parseDelayStr(e["arr_delay"] | (const char*)nullptr, &rootCancelled);
+      int16_t baseDelay = (depD0 != 0) ? depD0 : arrD0;
+      if (rootCancelled) tr.cancelled = true;
 
-      JsonArray passList = e["passList"].as<JsonArray>();
-      if (!passList.isNull() && passList.size() > 0) {
-        uint8_t pi = 0;
-        for (JsonObject p : passList) {
-          uint8_t curPi = pi++;
+      uint32_t rawDep0 = parseIso(e["time"] | (const char*)nullptr);
+      if (polledGareIdx >= 0 && rawDep0 > 0) {
+        TripStop& st0 = tr.stops[tr.nbStops++];
+        st0.gareIdx   = (uint8_t)polledGareIdx;
+        st0.delayMin  = baseDelay;
+        st0.arrival   = 0;
+        st0.departure = (uint32_t)((int64_t)rawDep0 + (int64_t)baseDelay * 60);
+      }
+
+      JsonArray subStops = e["subsequent_stops"].as<JsonArray>();
+      if (!subStops.isNull() && subStops.size() > 0) {
+        int16_t segMaxDelay = 0; // conserve le retard des haltes intermédiaires hors-PCB
+        for (JsonObject p : subStops) {
           if (tr.nbStops >= MAX_TRIP_STOPS) break;
-          const char* stName = p["station"]["name"] | "";
+
+          bool stopCanc = false;
+          int16_t arrD = parseDelayStr(p["arr_delay"] | (const char*)nullptr, &stopCanc);
+          int16_t depD = parseDelayStr(p["dep_delay"] | (const char*)nullptr, &stopCanc);
+          uint32_t rawArrEp = parseIso(p["arr"] | (const char*)nullptr);
+          uint32_t rawDepEp = parseIso(p["dep"] | (const char*)nullptr);
+
+          int16_t d = (rawDepEp > 0) ? ((depD > arrD) ? depD : arrD) : arrD;
+
+          const char* stName = p["name"] | "";
           int gIdx = matchPassStationToGareIdx(stName);
-          if (gIdx < 0 || !isGareOnLine(lg, (uint8_t)gIdx)) continue;
+          if (gIdx < 0 || !isGareOnLine(lg, (uint8_t)gIdx)) {
+            if (d > segMaxDelay) segMaxDelay = d;
+            continue;
+          }
 
           // Évite les doublons consécutifs sur la même gare
-          if (tr.nbStops > 0 && tr.stops[tr.nbStops - 1].gareIdx == (uint8_t)gIdx) continue;
+          if (tr.nbStops > 0 && tr.stops[tr.nbStops - 1].gareIdx == (uint8_t)gIdx) {
+            if (d > tr.stops[tr.nbStops - 1].delayMin) tr.stops[tr.nbStops - 1].delayMin = d;
+            continue;
+          }
 
-          int16_t d = p["delay"].isNull() ? baseDelay : (int16_t)(p["delay"] | 0);
-          // Sur passList[0], transport.opendata.ch met parfois l'heure serveur courante dans arrival :
-          // on ignore arrival sur le 1er arrêt (et si l'arrêt à quai dépasse 15 min).
-          const char* progArr = (curPi == 0) ? nullptr : (p["prognosis"]["arrival"] | (const char*)nullptr);
-          const char* progDep = p["prognosis"]["departure"] | (const char*)nullptr;
-          const char* rawArr  = (curPi == 0) ? nullptr : (p["arrival"] | (const char*)nullptr);
-          const char* rawDep  = p["departure"] | (const char*)nullptr;
-
-          uint32_t arr = progArr ? parseIso(progArr) : parseIso(rawArr);
-          uint32_t dep = progDep ? parseIso(progDep) : parseIso(rawDep);
-          if (arr > 0 && !progArr) arr = (uint32_t)((int64_t)arr + (int64_t)d * 60);
-          if (dep > 0 && !progDep) dep = (uint32_t)((int64_t)dep + (int64_t)d * 60);
+          uint32_t arr = (rawArrEp > 0) ? (uint32_t)((int64_t)rawArrEp + (int64_t)arrD * 60) : 0;
+          uint32_t dep = (rawDepEp > 0) ? (uint32_t)((int64_t)rawDepEp + (int64_t)depD * 60) : 0;
           if (arr > 0 && dep > 0 && (dep > arr + 900 || arr > dep + 120)) arr = 0;
           if (arr == 0 && dep == 0) continue;
 
-          TripStop& st = tr.stops[tr.nbStops++];
-          st.gareIdx = (uint8_t)gIdx;
-          st.delayMin = d;
-          st.arrival = arr;
-          st.departure = dep;
-        }
-      }
+          int16_t effDelay = (d > segMaxDelay) ? d : segMaxDelay;
+          segMaxDelay = 0;
 
-      // Fallback si passList est vide : au moins l'arrêt de la gare interrogée
-      if (tr.nbStops == 0 && stopDep > 0) {
-        int gIdx = matchPassStationToGareIdx(stationApiName);
-        if (gIdx >= 0) {
           TripStop& st = tr.stops[tr.nbStops++];
-          st.gareIdx = (uint8_t)gIdx;
-          st.delayMin = baseDelay;
-          st.arrival = 0;
-          st.departure = (uint32_t)((int64_t)stopDep + (int64_t)baseDelay * 60);
+          st.gareIdx   = (uint8_t)gIdx;
+          st.delayMin  = effDelay;
+          st.arrival   = arr;
+          st.departure = dep;
         }
       }
 

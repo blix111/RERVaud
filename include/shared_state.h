@@ -6,7 +6,7 @@
 
 #define NB_GARES_PIVOT 29   // indexé par index GARES[] (28 gares + HORS)
 #define MAX_TRIP_STOPS 16   // nb max d'arrêts PCB suivis par course (RE33 en compte 13)
-#define MAX_LIVE_TRIPS 64   // nb max de courses temps réel simultanées sur tout le réseau
+#define MAX_LIVE_TRIPS 96   // nb max de courses temps réel simultanées sur tout le réseau
 #define MAX_FETCH_TRIPS 24  // nb max de courses parsées par requête stationboard
 
 enum class PaxLevel : uint8_t { PAX_UNKNOWN, PAX_LOW, PAX_MEDIUM, PAX_HIGH };

@@ -51,7 +51,7 @@ void taskCore1Ui(void* param) {
       }
     }
 
-    // --- Rotation encodeur avec Nav2 maintenu (filtrage par ligne/famille en mode LIVE) ---
+    // --- Rotation encodeur avec Nav2 maintenu (filtre en LIVE, vitesse serpentin en MODE LIGNE) ---
     int navDelta = ButtonInput::takeNavHeldEncoderDelta();
     if (navDelta != 0) {
       if (g_studioLedOverride.load()) {
@@ -60,6 +60,8 @@ void taskCore1Ui(void* param) {
       if (ModeManager::current() == Mode::LIVE ||
           ModeManager::current() == Mode::LIVE_TRAINS) {
         ModeLive::handleFilterDelta(navDelta);
+      } else if (ModeManager::current() == Mode::EXPLORE) {
+        ModeExplore::handleSerpentinDelta(navDelta);
       }
     }
 
