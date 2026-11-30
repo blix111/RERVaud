@@ -1,3 +1,21 @@
+/**
+ * @file task_core0_network.cpp
+ * @brief Tâche FreeRTOS réseau (Core 0) : supervision Wi-Fi/NTP, polling `search.ch` et fusion des courses.
+ *
+ * Architecture dual-core de l'ESP32-S3 :
+ * - Core 0 exécute cette tâche réseau (`taskCore0Network`) ainsi que le serveur Web (`WifiManager::handleWeb()`).
+ * - Core 1 exécute l'affichage temps réel (LEDs WS2812B, afficheur 14 segments, encodeur/boutons)
+ *   sans jamais être bloqué par les latences TCP/HTTP.
+ *
+ * Fonctionnement du moteur de polling :
+ * 1. Sélectionne dynamiquement les gares pivots pertinentes selon le filtre LIVE actif (`g_liveFilterIdx`)
+ *    afin de maximiser la fraîcheur des données tout en respectant le quota journalier de `search.ch`
+ *    (10 080 requêtes/jour => ~2,2 s entre requêtes en régime de croisière).
+ * 2. Effectue un premier balayage rapide (`pollFastMs`, 60 ms) au démarrage, après un changement de filtre
+ *    ou après une demande `SYNC` (`g_forcePollGare == 99`), puis bascule en cadence normale (`pollNormalMs`).
+ * 3. Effectue les E/S HTTP HORS mutex, puis prend brièvement `g_dataMutex` pour purger les courses
+ *    terminées (`purgeExpiredTrips`) et fusionner les arrêts frais (`mergeTrip`) dans `g_sharedData.trips[]`.
+ */
 #include <Arduino.h>
 #include "wifi_manager.h"
 #include "ntp_time.h"
@@ -9,9 +27,19 @@
 #include <strings.h>
 
 namespace {
-  // Gares pivots stratégiques à poller selon le filtre LIVE actif.
-  // Grâce à passList, il suffit d'interroger les terminus et grands nœuds d'une ligne
-  // pour obtenir l'itinéraire complet (horaires réels d'arrivée/départ + retards) sur tous les tronçons.
+  /**
+   * @brief Retourne la liste ordonnée des gares pivots (`GARES[]`) à interroger pour un filtre LIVE donné.
+   *
+   * Grâce au paramètre `show_subsequent_stops=1` de `search.ch`, interroger les terminus et grands
+   * nœuds suffit à récupérer l'itinéraire complet (horaires d'arrivée/départ + retards arrêt par arrêt)
+   * sur l'ensemble des tronçons. L'ordre privilégie d'abord les grands hubs (Lausanne, Renens, Vevey,
+   * Morges…) pour obtenir une carte quasi complète en ~3 s dès le démarrage.
+   *
+   * @param filterIdx Indice du filtre LIVE (`0`=TOUS, `1`=ALLR, `2`=ALRE, `3`=ALLS, `4..17`=R1..S52).
+   * @param out       Tableau de destination des indices de gares.
+   * @param maxOut    Capacité maximale de `out`.
+   * @return Nombre de gares copiées dans `out`.
+   */
   uint8_t getPollStationsForFilter(uint8_t filterIdx, uint8_t out[], uint8_t maxOut) {
     auto copyList = [&](const uint8_t* src, uint8_t len) -> uint8_t {
       uint8_t n = (len < maxOut) ? len : maxOut;
@@ -29,21 +57,22 @@ namespace {
         };
         return copyList(list, sizeof(list));
       }
-      case 1: { // ALLR (R1..R13)
+      case 1: { // ALLR : famille des lignes régionales R1..R13
         static const uint8_t list[] = { 12, 11, 27, 26, 1, 0, 9, 13, 14, 16, 17, 18, 2, 3, 21, 19, 25 };
         return copyList(list, sizeof(list));
       }
-      case 2: { // ALRE (RE33)
+      case 2: { // ALRE : RegioExpress RE33 (arc lémanique + Chablais)
         static const uint8_t list[] = { 6, 10, 12, 13, 14, 16, 18 };
         return copyList(list, sizeof(list));
       }
-      case 3: { // ALLS (S5, S30, S40, S41, S52)
+      case 3: { // ALLS : lignes S-Bahn périphériques (S5, S30, S40, S41, S52)
         static const uint8_t list[] = { 25, 23, 21, 27, 2, 3, 4, 5, 19, 20 };
         return copyList(list, sizeof(list));
       }
       default: break;
     }
 
+    // Filtre ciblé sur une ligne unique (indices 4..17 correspondant à LigneId::R1..S52)
     uint8_t lg = filterIdx - 4;
     switch ((LigneId)lg) {
       case LigneId::R1:   { static const uint8_t l[] = { 26, 27, 12, 13, 14, 16, 17, 18 }; return copyList(l, sizeof(l)); }
@@ -67,13 +96,29 @@ namespace {
     }
   }
 
-  // Fusionne une course fraîchement reçue dans g_sharedData.trips[] :
-  // - si la même course (ligne + tripName) existe déjà, conserve ses arrêts antérieurs déjà passés
-  //   et met à jour les horaires/retards des arrêts communs et suivants.
+  /**
+   * @brief Fusionne une course fraîchement reçue dans `g_sharedData.trips[]` (sous `g_dataMutex`).
+   *
+   * Pourquoi une fusion est nécessaire ?
+   * L'API `search.ch` ne retourne que les arrêts *à partir* de la gare interrogée (`subsequent_stops`).
+   * Un même train (identifié par `ligne` + `tripName` dans une fenêtre de ±90 min / 5400 s) peut
+   * donc être vu d'abord à son terminus (ex. Lausanne), puis plus tard dans une gare intermédiaire
+   * (ex. Vevey).
+   * - S'il s'agit d'une nouvelle course : rejetée si elle part dans plus de 45 min (`> now + 2700`) ;
+   *   si la table `MAX_LIVE_TRIPS` est pleine, éviction de la course future non active la plus lointaine.
+   * - Si la course existe déjà : on conserve ses arrêts antérieurs (historique déjà parcouru) afin de
+   *   ne pas perdre l'interpolation sur le tronçon précédent, puis on ajoute/actualise les arrêts
+   *   communs et suivants avec les retards frais tout en préservant une heure d'arrivée connue si
+   *   le nouvel enregistrement démarre sur cette gare (`arrival == 0`).
+   *
+   * @param in  Course nouvellement parsée par `ApiClient::fetchStationTrips()`.
+   * @param now Horodatage Unix courant (NTP).
+   */
   void mergeTrip(const LiveTrip& in, uint32_t now) {
     if (in.nbStops == 0) return;
-    if (in.lastTime + 180 < now) return; // déjà terminée
+    if (in.lastTime + 180 < now) return; // Course déjà terminée depuis plus de 3 min : ignorée
 
+    // 1) Recherche d'une course existante correspondante (même ligne, même n° de train, écart < 1h30)
     int matchIdx = -1;
     for (uint8_t i = 0; i < g_sharedData.nbTrips; i++) {
       const LiveTrip& cur = g_sharedData.trips[i];
@@ -85,6 +130,7 @@ namespace {
       }
     }
 
+    // 2) Cas d'une nouvelle course : insertion ou éviction intelligente si la table est pleine
     if (matchIdx < 0) {
       // N'encombre pas la table avec des courses qui ne partent que dans > 45 min
       // (fréquent sur les petites gares comme Vallorbe ou Payerne).
@@ -94,6 +140,7 @@ namespace {
         g_sharedData.trips[g_sharedData.nbTrips++] = in;
       } else {
         // Table pleine : évince la course non-active la plus lointaine dans le futur
+        // (on ne touche jamais aux trains déjà en route ou sur le point de partir dans < 3 min)
         int victim = -1;
         uint32_t maxFirst = in.firstTime;
         for (uint8_t i = 0; i < g_sharedData.nbTrips; i++) {
@@ -108,8 +155,7 @@ namespace {
       return;
     }
 
-    // Fusion des arrêts : garde les arrêts de `cur` qui précèdent `in.stops[0]`,
-    // puis ajoute/met à jour tous les arrêts de `in`.
+    // 3) Cas d'une course déjà connue : reconstruction fusionnée [préfixe historique] + [suffixe frais]
     LiveTrip& cur = g_sharedData.trips[matchIdx];
     LiveTrip merged;
     memset(&merged, 0, sizeof(merged));
@@ -118,6 +164,7 @@ namespace {
     strlcpy(merged.tripName, in.tripName, sizeof(merged.tripName));
     strlcpy(merged.destination, in.destination[0] ? in.destination : cur.destination, sizeof(merged.destination));
 
+    // 3a) Conserve les arrêts de `cur` strictement antérieurs au premier arrêt de `in`
     uint8_t firstNewGare = in.stops[0].gareIdx;
     for (uint8_t i = 0; i < cur.nbStops && merged.nbStops < MAX_TRIP_STOPS; i++) {
       if (cur.stops[i].gareIdx == firstNewGare) break;
@@ -128,9 +175,10 @@ namespace {
       }
     }
 
+    // 3b) Ajoute/met à jour tous les arrêts de `in` avec leurs horaires et retards les plus récents
     for (uint8_t j = 0; j < in.nbStops && merged.nbStops < MAX_TRIP_STOPS; j++) {
       TripStop st = in.stops[j];
-      // Préserve l'heure d'arrivée ou de départ déjà connue si passList[0] a arrival=0
+      // Préserve l'heure d'arrivée ou de départ déjà connue si le 1er arrêt de `in` n'a que `departure`
       for (uint8_t k = 0; k < cur.nbStops; k++) {
         if (cur.stops[k].gareIdx == st.gareIdx) {
           if (st.arrival == 0) st.arrival = cur.stops[k].arrival;
@@ -138,6 +186,7 @@ namespace {
           break;
         }
       }
+      // Déduplication si la dernière gare copiée du préfixe coïncide avec la nouvelle
       if (merged.nbStops > 0 && merged.stops[merged.nbStops - 1].gareIdx == st.gareIdx) {
         merged.stops[merged.nbStops - 1] = st;
       } else {
@@ -145,6 +194,7 @@ namespace {
       }
     }
 
+    // 3c) Recalcule les bornes temporelles [firstTime, lastTime] de la course fusionnée
     if (merged.nbStops > 0) {
       const TripStop& f = merged.stops[0];
       const TripStop& l = merged.stops[merged.nbStops - 1];
@@ -154,6 +204,10 @@ namespace {
     }
   }
 
+  /**
+   * @brief Compacte `g_sharedData.trips[]` en supprimant les courses terminées depuis plus de 3 minutes.
+   * @param now Horodatage Unix courant (NTP).
+   */
   void purgeExpiredTrips(uint32_t now) {
     uint8_t w = 0;
     for (uint8_t i = 0; i < g_sharedData.nbTrips; i++) {
@@ -166,9 +220,23 @@ namespace {
   }
 
   // Tampon statique pour ne pas charger la pile FreeRTOS de taskCore0Network
+  // (évite un débordement de stack avec MAX_FETCH_TRIPS structures LiveTrip)
   LiveTrip s_fetchTmp[MAX_FETCH_TRIPS];
 }
 
+/**
+ * @brief Point d'entrée de la tâche FreeRTOS réseau épinglée sur le Core 0.
+ *
+ * Boucle infinie responsable de :
+ * - piloter la machine d'états Wi-Fi (`WifiManager::loop()`),
+ * - initialiser et journaliser la synchronisation horaire NTP (`NtpTime`),
+ * - orchestrer le polling périodique/forcé des gares pivots sur `search.ch`,
+ * - appliquer un backoff exponentiel plafonné en cas d'erreurs consécutives et
+ *   ralentir le polling lorsque le portail Web est activement consulté (`isWebActive()`),
+ * - mettre à jour `g_sharedData` de manière thread-safe sous `g_dataMutex`.
+ *
+ * @param param Paramètre FreeRTOS inutilisé.
+ */
 void taskCore0Network(void* param) {
   (void)param;
   WifiManager::begin();
@@ -176,13 +244,14 @@ void taskCore0Network(void* param) {
   uint8_t pollList[NB_GARES_PIVOT];
   uint8_t pollListLen = 0;
   uint8_t pollIdx = 0;
-  uint8_t lastFilterIdx = 0xFF;
+  uint8_t lastFilterIdx = 0xFF; // Valeur sentinelle forçant l'initialisation au 1er tour
   uint32_t lastPoll = 0;
-  uint8_t failStreak = 0;
-  bool initialSweepDone = false;
+  uint8_t failStreak = 0;       // Compteur d'échecs HTTP consécutifs (backoff + santé API)
+  bool initialSweepDone = false; // Passe à true après un premier tour complet des gares du filtre
   bool ntpLogged = false;
 
   for (;;) {
+    // 1) Maintenance de la connexion Wi-Fi STA et démarrage NTP dès qu'Internet est disponible
     WifiManager::loop();
     if (WifiManager::isConnected() && !NtpTime::isSynced()) {
       NtpTime::begin();
@@ -193,8 +262,8 @@ void taskCore0Network(void* param) {
       SysLog::logf(SysLog::Level::OK, "NTP synchronise (%s)", hm);
     }
 
-    // Si le filtre LIVE a changé ou qu'un re-poll forcé a été demandé (clic encodeur ou Web),
-    // relancer immédiatement un balayage rapide sur les gares ciblées du filtre actif.
+    // 2) Détection d'un changement de filtre LIVE ou d'une requête de re-poll forcé (encodeur / Web)
+    //    g_forcePollGare : -1 = rien, 99 = re-poll complet rapide, 0..NB_GARES-1 = 1 gare précise
     uint8_t curFilter = g_liveFilterIdx.load();
     int8_t forceReq = g_forcePollGare.exchange(-1);
     bool hasForcedSingle = false;
@@ -214,6 +283,11 @@ void taskCore0Network(void* param) {
       forcedGareIdx = (uint8_t)forceReq;
     }
 
+    // 3) Calcul de la cadence adaptative entre deux requêtes HTTP :
+    //    - balayage initial rapide (`fastMs` >= 60 ms) pour peupler la carte dès le boot/filtre
+    //    - régime permanent (`normMs` >= 2200 ms) pour respecter le quota 10 080 req/j de search.ch
+    //    - backoff progressif (1,5 s -> 8 s) en cas d'échecs réseau successifs
+    //    - pause minimale de 600 ms si un utilisateur navigue sur le portail Web
     uint32_t fastMs = g_settings.pollFastMs ? g_settings.pollFastMs : 60;
     if (fastMs < 60) fastMs = 60;
     uint32_t normMs = g_settings.pollNormalMs ? g_settings.pollNormalMs : 2200;
@@ -228,6 +302,7 @@ void taskCore0Network(void* param) {
       interval = 600;
     }
 
+    // 4) Exécution de la requête API uniquement si Wi-Fi + NTP sont opérationnels et l'échéance atteinte
     bool readyForPoll = WifiManager::isConnected() && NtpTime::isSynced() &&
                         (hasForcedSingle || (pollListLen > 0 && (lastPoll == 0 || millis() - lastPoll >= interval)));
 
@@ -236,17 +311,18 @@ void taskCore0Network(void* param) {
       if (!hasForcedSingle) {
         if (pollIdx >= pollListLen) {
           pollIdx = 0;
-          initialSweepDone = true;
+          initialSweepDone = true; // Fin du balayage rapide : passage à la cadence de croisière
         }
         gareIdx = pollList[pollIdx++];
       }
       if (gareIdx >= NB_GARES || !GARES[gareIdx].pivotAPI) continue;
 
       uint8_t cnt = 0;
-      // I/O HTTP hors mutex
+      // I/O HTTP effectuée HORS mutex pour ne jamais bloquer la lecture de g_sharedData sur Core 1
       bool ok = ApiClient::fetchStationTrips(GARES[gareIdx].nomAPI, s_fetchTmp, MAX_FETCH_TRIPS, &cnt);
       lastPoll = millis();
 
+      // 5) Mise à jour atomique du cache partagé sous g_dataMutex (section critique très brève)
       if (xSemaphoreTake(g_dataMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
         if (ok) {
           uint32_t now = (uint32_t)NtpTime::now();
@@ -260,6 +336,7 @@ void taskCore0Network(void* param) {
           failStreak = 0;
         } else {
           g_sharedData.totalPollsFail++;
+          // Tolère jusqu'à 4 erreurs isolées avant de déclarer l'API en défaut
           if (++failStreak >= 5) {
             g_sharedData.apiHealthy = false;
           }
@@ -268,6 +345,7 @@ void taskCore0Network(void* param) {
       }
     }
 
+    // Cède le CPU pendant 10 ms aux autres tâches Core 0 (stack TCP/IP, serveur Web, idle watchdog)
     vTaskDelay(pdMS_TO_TICKS(10));
   }
 }

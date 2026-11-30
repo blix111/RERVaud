@@ -1,3 +1,22 @@
+/**
+ * @file mode_live.cpp
+ * @brief Implémentation du mode temps réel (VUE LIVE) : interpolation et rendu des trains RER Vaud (Core 1).
+ *
+ * Architecture & pipeline de données :
+ * 1. **Synchronisation inter-cœurs** : toutes les 400 ms (`refreshData()`), Core 1 copie la table
+ *    `g_sharedData.trips[]` produite sur Core 0 (`taskCore0Network` / `search.ch`) dans un tampon
+ *    local `g_localTrips[]` sous `g_dataMutex`, limitant la section critique à quelques microsecondes.
+ * 2. **Interpolation temps réel** (`computeTrainPositions()`) : pour chaque course filtrée active à
+ *    l'instant NTP `now`, détermine si le train est à quai (fenêtre `[arr - winSec, dep + winSec]`)
+ *    ou en circulation entre deux gares consécutives `stA -> stB`. Dans ce cas, reconstruit la
+ *    séquence physique ordonnée des LEDs via `getPathLeds()` (en s'appuyant sur `LINE_CHAINS[]`
+ *    lorsqu'un train direct saute des gares intermédiaires du PCB) et projette linéairement le temps
+ *    écoulé sur l'indice de LED correspondant.
+ * 3. **Rendu & interactions** : chaque train actif est peint selon son retard (`colorForDelay`),
+ *    le train sélectionné clignote en blanc toutes les 200 ms et fait défiler son récapitulatif
+ *    normalisé ASCII sur l'afficheur 14 segments. Un instantané protégé par spinlock (`g_liveMux`)
+ *    et des requêtes atomiques permettent le pilotage bidirectionnel depuis le portail Web.
+ */
 #include "mode_live.h"
 #include "led_driver.h"
 #include "display_driver.h"
@@ -14,20 +33,23 @@
 
 namespace {
   // --- Trains actifs positionnés en temps réel sur leur LED correspondante ---
+  /**
+   * @brief Représentation d'un train actuellement visible sur la carte LED à l'instant `now`.
+   */
   struct ActiveTrainLed {
-    LedRef led;
-    uint8_t ligne;
-    int16_t delayMin;
-    bool cancelled;
-    uint8_t gareAmont;
-    uint8_t gareAval;
-    char destination[24];
+    LedRef led;           ///< LED physique cible (gare si à quai, rail si en circulation)
+    uint8_t ligne;        ///< Indice `LigneId`
+    int16_t delayMin;     ///< Retard effectif en minutes retenu pour le codage couleur
+    bool cancelled;       ///< `true` si la course est supprimée
+    uint8_t gareAmont;    ///< Gare de départ du tronçon courant (ou gare actuelle si à quai)
+    uint8_t gareAval;     ///< Gare d'arrivée du tronçon courant (égale à `gareAmont` si à quai)
+    char destination[24]; ///< Terminus de la course
   };
   constexpr uint8_t MAX_ACTIVE_TRAIN_LEDS = 64;
   ActiveTrainLed g_trainLeds[MAX_ACTIVE_TRAIN_LEDS];
   uint8_t g_nbTrainLeds = 0;
 
-  // Snapshot thread-safe pour l'interface Web (Core 0)
+  // Snapshot thread-safe lu par le serveur Web sur Core 0 (`getActiveTrains()`)
   portMUX_TYPE g_liveMux = portMUX_INITIALIZER_UNLOCKED;
   ModeLive::LiveTrainInfo g_webSnap[MAX_ACTIVE_TRAIN_LEDS];
   uint8_t g_webSnapCount = 0;
@@ -35,25 +57,26 @@ namespace {
   // Sélection d'un train via l'encodeur ou le Web (-1 = aucune sélection, vue globale)
   int8_t g_selectedTrainIdx = -1;
   uint32_t g_lastEncoderMs = 0;
-  constexpr uint32_t SELECTION_TIMEOUT_MS = 10000;
+  constexpr uint32_t SELECTION_TIMEOUT_MS = 10000; // Retour automatique à l'horloge après 10 s
 
+  // Boîtes aux lettres atomiques Core 0 (Web) -> Core 1 (`render()`)
   std::atomic<int8_t> g_webReqTrain{-2};  // -2 = aucun, -1 = vue globale, >=0 = train idx
   std::atomic<int8_t> g_webReqFilter{-1}; // -1 = aucun, 0..17 = g_filterIdx
   std::atomic<bool>   g_webReqSync{false};
 
-  // Copie locale thread-safe des courses réelles (passList)
+  // Copie locale thread-safe des courses réelles alimentées par `search.ch` sur Core 0
   LiveTrip g_localTrips[MAX_LIVE_TRIPS];
   uint8_t g_localNbTrips = 0;
 
   uint32_t lastRefresh = 0;
-  uint32_t lastClockMin = 0xFFFFFFFF;
+  uint32_t lastClockMin = 0xFFFFFFFF; // Minute affichée (HH*60+MM) pour ne rafraîchir l'horloge qu'au changement de minute
 
-  // Bannière défilante "VUE LIVE" à l'entrée du mode puis affichage de l'heure
+  // Bannière défilante "VUE LIVE" à l'entrée du mode puis bascule sur l'affichage de l'heure
   bool bannerActive = true;
   uint32_t bannerUntil = 0;
   constexpr uint32_t BANNER_DURATION_MS = 3400;
 
-  // Filtrage par famille / ligne (maintien Nav2 + rotation encodeur) :
+  // Filtrage par famille / ligne (geste maintien Nav2 + rotation encodeur, ou via le Web) :
   //   0 = TOUS, 1 = ALLR, 2 = ALRE, 3 = ALLS, 4..17 = R1..S52
   constexpr uint8_t NB_FILTER_MODES = 4 + (uint8_t)LigneId::COUNT;
   uint8_t g_filterIdx = 0;
@@ -61,6 +84,9 @@ namespace {
   uint32_t g_filterBannerUntil = 0;
   constexpr uint32_t FILTER_BANNER_DURATION_MS = 2000;
 
+  /**
+   * @brief Indique si une ligne `LigneId` passe le filtre actif (`g_filterIdx`).
+   */
   bool matchesFilter(uint8_t ligne) {
     if (g_filterIdx == 0) return true; // TOUS
     if (g_filterIdx == 1) return ligne <= (uint8_t)LigneId::R13; // ALLR (R1..R13)
@@ -69,6 +95,9 @@ namespace {
     return ligne == (uint8_t)(g_filterIdx - 4);
   }
 
+  /**
+   * @brief Retourne le libellé court (4 car. max) affiché sur le 14 segments pour un filtre donné.
+   */
   const char* filterLabel(uint8_t idx) {
     switch (idx) {
       case 0: return "TOUS";
@@ -82,7 +111,13 @@ namespace {
     }
   }
 
-  // Chaînes de gares par ligne (utilisées uniquement si un train direct saute des gares intermédiaires)
+  /**
+   * @brief Chaîne ordonnée des indices `GARES[]` formant une branche d'une ligne RER Vaud.
+   *
+   * Utilisée par `getPathLeds()` lorsqu'un train direct (ex. RE33 Nyon -> Morges sans arrêt à
+   * Gland/Rolle/Allaman) relie deux gares non adjacentes dans `TRONCONS[]` : on concatène alors
+   * les tronçons intermédiaires et les LEDs des gares traversées sans arrêt.
+   */
   struct LineChain {
     uint8_t ligne;
     uint8_t gares[14];
@@ -110,11 +145,22 @@ namespace {
   };
   constexpr uint8_t NB_CHAINS = sizeof(LINE_CHAINS) / sizeof(LINE_CHAINS[0]);
 
-  // Récupère la séquence ordonnée des LEDs physiques reliant directement gareA -> gareB
+  /**
+   * @brief Récupère la séquence ordonnée des LEDs physiques reliant directement `gareA -> gareB`.
+   *
+   * Dans le cas général, les LEDs d'un tronçon suivent l'ordre de câblage du PCB dans `TRONCONS[]`
+   * et sont inversées si la dernière LED est plus proche de `gareA` que la première.
+   * Trois liaisons multi-bus ou à câblage non-monotone sur le PCB sont traitées explicitement :
+   * 1. `PALE(3) <-> PAYE(21)` : jonction Bus 0 idx 46, puis Bus 0 décroissant (90..78), puis Bus 2 idx 10.
+   * 2. `YVER(27) <-> RENE(11)` : traverse successivement les bus `{3, 0, 1}`.
+   * 3. `KERZ(23) <-> HORS(28)` : gare virtuelle côté Berne (`{3,249}`), LEDs physiques `{3,9} -> {3,0}`.
+   *
+   * @return Nombre de LEDs placées dans `out` (0 si `gareA` et `gareB` ne sont pas directement adjacentes).
+   */
   uint8_t getOrderedSegmentLeds(uint8_t gareA, uint8_t gareB, LedRef out[], uint8_t maxLeds) {
     uint8_t n = 0;
 
-    // Cas particulier : PALE(3) <-> PAYE(21) :
+    // Cas particulier 1 : PALE(3) <-> PAYE(21) :
     // Bus 0 idx 46 (jonction juste après PALE), puis Bus 0 idx 90..78 (décroissant), puis Bus 2 idx 10 (avant PAYE)
     if ((gareA == 3 && gareB == 21) || (gareA == 21 && gareB == 3)) {
       // 1) Jonction Bus 0 idx 46 juste après PALE
@@ -161,7 +207,7 @@ namespace {
       return n;
     }
 
-    // Cas particulier : YVER(27) <-> RENE(11) s'étend sur Bus 3 (40..52), Bus 0 (22..30), Bus 1 (18)
+    // Cas particulier 2 : YVER(27) <-> RENE(11) s'étend sur Bus 3 (40..52), Bus 0 (22..30), Bus 1 (18)
     if ((gareA == 27 && gareB == 11) || (gareA == 11 && gareB == 27)) {
       const uint8_t busOrder[3] = {3, 0, 1};
       for (uint8_t b = 0; b < 3; b++) {
@@ -185,7 +231,7 @@ namespace {
       return n;
     }
 
-    // Cas particulier : KERZ(23) ({3,10}) <-> HORS(28) ({3,249} virtuel côté Berne) :
+    // Cas particulier 3 : KERZ(23) ({3,10}) <-> HORS(28) ({3,249} virtuel côté Berne) :
     // LEDs physiques {3,9} (juste après Kerzers) -> {3,0} (bord PCB vers Berne)
     if ((gareA == 23 && gareB == 28) || (gareA == 28 && gareB == 23)) {
       for (uint8_t t = 0; t < NB_TRONCONS && n < maxLeds; t++) {
@@ -207,6 +253,7 @@ namespace {
       return n;
     }
 
+    // Cas général : collecte des LEDs appartenant au couple (gareA, gareB) dans TRONCONS[]
     for (uint8_t t = 0; t < NB_TRONCONS && n < maxLeds; t++) {
       for (uint8_t l = 0; l < TRONCONS[t].nbLignes; l++) {
         uint8_t a = TRONCONS[t].lignes[l].idxGareAmont;
@@ -219,6 +266,7 @@ namespace {
     }
     if (n <= 1) return n;
 
+    // Heuristique d'orientation du segment selon la proximité de `out[0]` et `out[n-1]` avec `ledA`/`ledB`
     bool reverse = false;
     LedRef ledA = GARES[gareA].led;
     LedRef ledB = GARES[gareB].led;
@@ -231,6 +279,7 @@ namespace {
     } else if (out[0].bus == ledB.bus && abs((int)out[0].index - (int)ledB.index) <= 4) {
       reverse = true;
     } else if (gareA == 13 && gareB == 2) {
+      // Orientation spécifique Vevey(13) -> Puidoux(2) à cheval sur deux bus
       reverse = true;
     }
 
@@ -242,8 +291,14 @@ namespace {
     return n;
   }
 
-  // Récupère les LEDs entre gareA et gareB, y compris si le train saute une ou plusieurs
-  // gares intermédiaires du PCB (ex. RE33 direct Nyon -> Morges).
+  /**
+   * @brief Construit le chemin complet de LEDs entre `gareA` et `gareB` pour une ligne donnée.
+   *
+   * Essaie d'abord une liaison directe (`getOrderedSegmentLeds`). Si les deux gares ne sont pas
+   * adjacentes (train direct sautant une ou plusieurs gares du PCB, ex. RE33 Nyon -> Morges),
+   * recherche la chaîne correspondante dans `LINE_CHAINS[]` et concatène les sous-segments ainsi
+   * que les LEDs des gares intermédiaires traversées sans arrêt.
+   */
   uint8_t getPathLeds(uint8_t ligne, uint8_t gareA, uint8_t gareB, LedRef out[], uint8_t maxLeds) {
     uint8_t n = getOrderedSegmentLeds(gareA, gareB, out, maxLeds);
     if (n > 0) return n;
@@ -267,7 +322,7 @@ namespace {
         for (uint8_t i = 0; i < sn && n < maxLeds; i++) {
           out[n++] = sub[i];
         }
-        // Ajoute aussi la LED de la gare intermédiaire traversée sans arrêt
+        // Ajoute aussi la LED de la gare intermédiaire traversée sans arrêt pour une progression continue
         if (p + step != posB && GARES[v].pivotAPI && n < maxLeds) {
           out[n++] = GARES[v].led;
         }
@@ -277,6 +332,12 @@ namespace {
     return 0;
   }
 
+  /**
+   * @brief Enregistre un train actif dans `g_trainLeds[]` en dédupliquant sur `(led, ligne)`.
+   *
+   * Si deux trains de la même ligne se superposent sur la même LED, on conserve le retard
+   * le plus défavorable (`delayMin` maximal).
+   */
   void addActiveTrainLed(LedRef led, uint8_t ligne, int16_t delayMin, bool cancelled,
                          uint8_t gareAmont, uint8_t gareAval, const char* destination) {
     if (!matchesFilter(ligne)) return;
@@ -300,6 +361,19 @@ namespace {
     }
   }
 
+  /**
+   * @brief Calcule la position temps réel de tous les trains actifs à l'instant Unix `now`.
+   *
+   * Pour chaque course dans `g_localTrips[]` :
+   * 1. Teste si `now` tombe dans la fenêtre d'arrêt en gare `[tArrA - winSec, tDepA + winSec]` ->
+   *    positionne le train sur la LED de la gare `stA`.
+   * 2. Sinon, teste si `now` est strictement compris entre le départ réel de `stA` (+ `winSec`) et
+   *    l'arrivée réelle à `stB` (- `winSec`) -> interpole linéairement l'indice dans `pathLeds[]` :
+   *    `ledIdx = (elapsed * nbLeds) / totalDur`, avec le retard `max(stA.delayMin, stB.delayMin)`.
+   * 3. Publie enfin l'instantané `g_webSnap[]` sous spinlock `g_liveMux` pour le serveur Web (Core 0).
+   *
+   * @param now Horodatage Unix NTP courant en secondes (`0` si NTP pas encore synchronisé).
+   */
   void computeTrainPositions(uint32_t now) {
     g_nbTrainLeds = 0;
     if (now == 0) return;
@@ -310,6 +384,7 @@ namespace {
     for (uint8_t t = 0; t < g_localNbTrips; t++) {
       const LiveTrip& tr = g_localTrips[t];
       if (!matchesFilter(tr.ligne) || tr.nbStops == 0) continue;
+      // Pré-filtrage rapide : ignore les courses qui n'ont pas encore débuté ou sont déjà achevées
       if (now + winSec < tr.firstTime || now > tr.lastTime + winSec) continue;
 
       for (uint8_t s = 0; s < tr.nbStops; s++) {
@@ -337,6 +412,7 @@ namespace {
             if (nbLeds > 0) {
               uint32_t startT = tOut;
               uint32_t endT   = (tArrB > winSec) ? (tArrB - winSec) : tArrB;
+              // Repli sur [tDepA, tArrB] si le trajet est plus court que 2 * winSec
               if (endT <= startT) {
                 startT = tDepA;
                 endT   = tArrB;
@@ -355,10 +431,12 @@ namespace {
       }
     }
 
+    // Recale la sélection encodeur si le nombre de trains actifs vient de diminuer
     if (g_selectedTrainIdx >= (int8_t)g_nbTrainLeds) {
       g_selectedTrainIdx = (g_nbTrainLeds > 0) ? (int8_t)(g_nbTrainLeds - 1) : -1;
     }
 
+    // Publication atomique (spinlock très court) vers le serveur Web sur Core 0
     portENTER_CRITICAL(&g_liveMux);
     g_webSnapCount = g_nbTrainLeds;
     for (uint8_t i = 0; i < g_nbTrainLeds; i++) {
@@ -372,6 +450,9 @@ namespace {
     portEXIT_CRITICAL(&g_liveMux);
   }
 
+  /**
+   * @brief Copie les courses partagées sous `g_dataMutex` puis recalcule toutes les positions LED.
+   */
   void refreshData() {
     uint32_t now = NtpTime::isSynced() ? (uint32_t)NtpTime::now() : 0;
 
@@ -387,11 +468,15 @@ namespace {
     computeTrainPositions(now);
   }
 
-  // Couleur fixe selon le retard du train :
-  //   - <= 0 min (à l'heure) : Vert (0, 230, 0)
-  //   - 1 à 2 min de retard  : Jaune/Ambre (255, 180, 0)
-  //   - 3 à 4 min de retard  : Orange vif (255, 65, 0)
-  //   - >= 5 min ou supprimé : Rouge (255, 0, 0)
+  /**
+   * @brief Retourne la couleur RGB fixe traduisant l'état de ponctualité d'un train.
+   *
+   * Échelle de lecture immédiate sur la carte :
+   * - `<= 0 min` (à l'heure) : Vert `(0, 230, 0)`
+   * - `1 à 2 min` de retard  : Jaune/Ambre `(255, 180, 0)`
+   * - `3 à 4 min` de retard  : Orange vif `(255, 65, 0)`
+   * - `>= 5 min` ou supprimé : Rouge `(255, 0, 0)`
+   */
   LineColor colorForDelay(int16_t delayMin, bool cancelled) {
     if (cancelled || delayMin >= 5) return LineColor{255, 0, 0};
     if (delayMin >= 3)              return LineColor{255, 65, 0};
@@ -399,6 +484,13 @@ namespace {
     return LineColor{0, 230, 0};
   }
 
+  /**
+   * @brief Translitère une chaîne UTF-8 (accents français/allemands) en ASCII majuscule pour le 14 segments.
+   *
+   * L'afficheur 14 segments ne dispose que des glyphes ASCII standard ; cette fonction convertit
+   * les séquences UTF-8 2 octets Latin-1 (`0xC3 xx` : É, È, Ê, À, Â, Ç, Ô, Ü…) vers leur lettre
+   * majuscule non accentuée correspondante.
+   */
   void normalizeAscii14Seg(const char* in, char* out, size_t maxOut) {
     size_t o = 0;
     for (size_t i = 0; in[i] && o + 1 < maxOut; i++) {
@@ -424,6 +516,9 @@ namespace {
     out[o] = '\0';
   }
 
+  /**
+   * @brief Affiche l'heure locale NTP courante au format `"HHMM"` sur les 4 digits 14 segments.
+   */
   void showClock() {
     if (!NtpTime::isSynced()) return;
     time_t t = NtpTime::now();
@@ -435,6 +530,9 @@ namespace {
     lastClockMin = tmS.tm_hour * 60 + tmS.tm_min;
   }
 
+  /**
+   * @brief Lance le défilement détaillé du train sélectionné (`"<LIGNE> <DEST> +<N>MIN"` ou `"SUPPR"`).
+   */
   void showSelectedTrainBanner() {
     uint16_t speed = g_settings.scrollSpeedMs ? g_settings.scrollSpeedMs : 220;
     if (g_nbTrainLeds == 0 || g_selectedTrainIdx < 0) {
@@ -458,6 +556,12 @@ namespace {
     DisplayDriver::showScrolling(buf, speed);
   }
 
+  /**
+   * @brief Peint les LEDs de tous les trains actifs (`g_trainLeds[]`).
+   *
+   * Le train sélectionné alterne toutes les 200 ms entre blanc pur et sa couleur de retard
+   * afin de rester immédiatement identifiable tout en conservant l'information de ponctualité.
+   */
   void paintRealtimeTrains(uint32_t nowMs) {
     LedDriver::clearAll();
 
@@ -482,6 +586,12 @@ namespace {
 }
 
 namespace ModeLive {
+  /**
+   * @brief Initialise le mode LIVE lors de son activation par ModeManager.
+   *
+   * Réinitialise le filtre sur `TOUS` (0), informe Core 0 via `g_liveFilterIdx`,
+   * affiche la bannière d'entrée `"VUE LIVE"` puis déclenche un premier calcul et rendu LED.
+   */
   void begin(bool trainMode) {
     (void)trainMode;
     lastRefresh = 0;
@@ -502,15 +612,26 @@ namespace ModeLive {
     paintRealtimeTrains(millis());
   }
 
+  /**
+   * @brief Boucle principale du mode LIVE exécutée sur Core 1.
+   *
+   * Orchestre dans l'ordre :
+   * 1. Rafraîchissement des données et positions toutes les 400 ms (`refreshData()`).
+   * 2. Traitement des commandes atomiques provenant du portail Web (`SYNC`, filtre, sélection train).
+   * 3. Gestion des timeouts de sélection (10 s encodeur / ~25 s Web) et des bannières temporaires
+   *    (`VUE LIVE`, libellé de filtre) avant retour à l'horloge NTP minute par minute.
+   * 4. Peinture LED cadencée à 20 Hz (50 ms) pour un clignotement fluide du train sélectionné.
+   */
   void render() {
     uint32_t now = millis();
 
+    // 1) Synchronisation périodique avec g_sharedData et interpolation temps réel (2,5 Hz)
     if (now - lastRefresh >= 400) {
       lastRefresh = now;
       refreshData();
     }
 
-    // Demandes thread-safe depuis l'interface Web (appliquées sur Core 1)
+    // 2) Demandes thread-safe depuis l'interface Web (appliquées sur Core 1)
     if (g_webReqSync.exchange(false)) {
       handleEncoderButton();
     }
@@ -537,13 +658,13 @@ namespace ModeLive {
         if (NtpTime::isSynced()) showClock();
       } else if (reqT < (int8_t)g_nbTrainLeds) {
         g_selectedTrainIdx = reqT;
-        g_lastEncoderMs = now + 15000; // reste sélectionné ~25s depuis le Web
+        g_lastEncoderMs = now + 15000; // reste sélectionné ~25s depuis le Web (15 s + 10 s timeout)
         showSelectedTrainBanner();
       }
       paintRealtimeTrains(now);
     }
 
-    // Désélection automatique après 10s sans tourner l'encodeur -> retour à l'heure
+    // 3) Désélection automatique après 10s sans tourner l'encodeur -> retour à l'heure
     if (g_selectedTrainIdx >= 0 && (int32_t)(now - g_lastEncoderMs) >= (int32_t)SELECTION_TIMEOUT_MS) {
       g_selectedTrainIdx = -1;
       lastClockMin = 0xFFFFFFFF;
@@ -554,6 +675,7 @@ namespace ModeLive {
       }
     }
 
+    // 4) Machine d'états de l'afficheur 14 segments en vue globale (bannière filtre -> bannière intro -> horloge)
     if (g_selectedTrainIdx < 0) {
       if (g_filterBannerActive) {
         if (now >= g_filterBannerUntil) {
@@ -580,6 +702,7 @@ namespace ModeLive {
       }
     }
 
+    // 5) Rafraîchissement LED à 20 Hz (50 ms) pour animer le clignotement du train focalisé
     static uint32_t lastPaint = 0;
     if (now - lastPaint >= 50) {
       lastPaint = now;
@@ -589,6 +712,9 @@ namespace ModeLive {
     DisplayDriver::update();
   }
 
+  /**
+   * @brief Parcourt circulairement la liste des trains actifs via la rotation de l'encodeur.
+   */
   void handleEncoderDelta(int delta) {
     g_lastEncoderMs = millis();
     bannerActive = false;
@@ -613,6 +739,10 @@ namespace ModeLive {
     paintRealtimeTrains(millis());
   }
 
+  /**
+   * @brief Change le filtre famille/ligne actif (`TOUS`, `ALLR`, `ALRE`, `ALLS`, `R1..S52`)
+   *        et notifie immédiatement Core 0 (`g_liveFilterIdx`) pour recentrer le polling API.
+   */
   void handleFilterDelta(int delta) {
     if (delta == 0) return;
     int next = ((int)g_filterIdx + delta) % (int)NB_FILTER_MODES;
@@ -632,6 +762,9 @@ namespace ModeLive {
     paintRealtimeTrains(millis());
   }
 
+  /**
+   * @brief Clic court sur l'encodeur : réinitialise la sélection et déclenche un re-poll complet `SYNC`.
+   */
   void handleEncoderButton() {
     // Clic court sur l'encodeur :
     // - quitte la sélection d'un train si active
@@ -649,6 +782,9 @@ namespace ModeLive {
     paintRealtimeTrains(millis());
   }
 
+  /**
+   * @brief Lit de façon thread-safe (spinlock `g_liveMux`) le dernier snapshot des trains actifs pour le Web.
+   */
   uint8_t getActiveTrains(LiveTrainInfo out[], uint8_t maxOut,
                           int8_t* outSelectedIdx, uint8_t* outFilterIdx) {
     uint8_t cnt = 0;
@@ -661,14 +797,17 @@ namespace ModeLive {
     return cnt;
   }
 
+  /** @brief Poste une demande de sélection de train depuis le serveur Web (`-1` = vue globale). */
   void requestSelectTrain(int8_t idx) {
     g_webReqTrain.store(idx);
   }
 
+  /** @brief Poste une demande de changement de filtre famille/ligne depuis le serveur Web. */
   void requestSetFilterIdx(uint8_t idx) {
     if (idx < NB_FILTER_MODES) g_webReqFilter.store((int8_t)idx);
   }
 
+  /** @brief Poste une demande de resynchronisation complète (`SYNC`) depuis le serveur Web. */
   void requestSync() {
     g_webReqSync.store(true);
   }

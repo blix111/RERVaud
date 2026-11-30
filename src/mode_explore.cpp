@@ -1,19 +1,25 @@
-// mode_explore.cpp — Navigation ligne/gare et carrousel automatique sur la carte LED
-//
-// Comportement :
-//   Niveau 1 (sélection LIGNE) : encodeur scrolle parmi les lignes (R1..S52) + mode AUTO (carrousel)
-//     -> le nom de la ligne s'affiche sur le 14 segments
-//     -> toutes les LEDs de cette ligne s'allument dans sa couleur officielle
-//     -> les autres lignes sont éteintes
-//   Niveau 2 (sélection GARE) : clic court depuis une ligne entre en mode gare
-//     -> encodeur scrolle parmi les gares appartenant à la ligne sélectionnée
-//     -> le nom court de la gare (4 car.) s'affiche sur le 14 segments
-//     -> la LED de la gare clignote en blanc, les tronçons restent allumés
-//   Mode CARROUSEL ("AUTO") : accessible en tournant l'encodeur après S52 (ou 1 cran à gauche de R1)
-//     -> alterne automatiquement toutes les lignes (R1..S52) toutes les X secondes
-//     -> clic court sur l'encodeur : réglage du temps d'alternance ("T 3S" .. "T60S")
-//        via l'encodeur, puis clic court (ou 6s d'inactivité) pour valider & sauvegarder en NVS
-//     -> tourner l'encodeur en mode AUTO revient directement à la sélection manuelle de ligne
+/**
+ * @file mode_explore.cpp
+ * @brief Mode Exploration / Mode Ligne : navigation lignes/gares, carrousel `AUTO`, moteur Serpentin et menu Settings 3 pages (Core 1).
+ *
+ * Architecture & fonctionnalités :
+ * - **Niveau 1 (`LIGNE`)** : l'encodeur fait défiler circulairement les 14 lignes RER Vaud (`R1..S52`)
+ *   ainsi que le mode Carrousel (`AUTO`). Chaque ligne s'allume dans sa couleur officielle (les gares
+ *   à 50 % d'intensité pour rester lisibles) tandis que son nom apparaît sur l'afficheur 14 segments.
+ * - **Niveau 2 (`GARE`)** : un clic court depuis une ligne entre dans la liste de ses gares physiques ;
+ *   la gare choisie clignote en blanc (période 400 ms) et son code court s'affiche.
+ * - **Mode Carrousel (`CAROUSEL` / `CAROUSEL_TIMER`)** : alterne automatiquement toutes les lignes
+ *   toutes les `g_carouselIntervalSec` secondes (1..60 s, sauvegardé en NVS). Si le Serpentin est actif,
+ *   la temporisation du carrousel n'est décomptée qu'une fois le tracé progressif terminé.
+ * - **Moteur Serpentin** : reconstruit via `EXPLORE_CHAINS[]` la séquence ordonnée des LEDs (gares +
+ *   tronçons physiques) de bout en bout, puis allume la ligne LED par LED avec une tête blanche vive
+ *   et une traînée colorée (vitesse réglable 15..300 ms/LED, mode coup unique ou boucle `SERP_LOOP_HOLD_MS`).
+ * - **Menu Settings embarqué (`SETTINGS`, 3 pages)** : ouvert par maintien Nav2 + rotation :
+ *   Page 0 = vitesse Serpentin (`SOFF`, `S 15`..`S300`), Page 1 = boucle (`LOFF`/`L ON`),
+ *   Page 2 = durée du carrousel (`T 1S`..`T60S`). Validation par clic court ou timeout 6 s -> NVS.
+ * - **Optimisation Core 1** : un cache d'état LED (`g_lastPainted*`) évite d'appeler `LedDriver::showAll()`
+ *   (~30 ms bloquants sur les 4 bus RMT/NeoPixel) lorsqu'aucun pixel n'a changé.
+ */
 
 #include "mode_explore.h"
 #include "led_driver.h"
@@ -28,19 +34,28 @@
 namespace {
 
 // ---------------------------------------------------------------------------
-// Niveau de navigation
+// Machine d'états de navigation du Mode Ligne
 // ---------------------------------------------------------------------------
-enum class NavLevel : uint8_t { LIGNE, GARE, CAROUSEL, CAROUSEL_TIMER, SETTINGS };
+/**
+ * @brief Sous-états possibles à l'intérieur du Mode Exploration.
+ */
+enum class NavLevel : uint8_t {
+    LIGNE,          ///< Sélection manuelle d'une ligne (R1..S52)
+    GARE,           ///< Inspection des gares appartenant à la ligne sélectionnée
+    CAROUSEL,       ///< Défilement automatique ("AUTO") de toutes les lignes
+    CAROUSEL_TIMER, ///< Édition rapide de la durée d'alternance du carrousel ("T 3S".."T60S")
+    SETTINGS        ///< Menu réglages 3 pages (0=Serpentin ms, 1=Boucle, 2=Carrousel s)
+};
 
 NavLevel  g_level               = NavLevel::LIGNE;
-NavLevel  g_levelBeforeSettings = NavLevel::LIGNE;
+NavLevel  g_levelBeforeSettings = NavLevel::LIGNE; // Niveau auquel revenir en quittant SETTINGS
 uint8_t   g_settingsPage        = 0;   // 0 = vitesse serpentin, 1 = boucle (L ON/LOFF), 2 = durée carrousel
-uint32_t  g_settingsLastActMs   = 0;
+uint32_t  g_settingsLastActMs   = 0;   // Horodatage de la dernière action dans SETTINGS (timeout 6 s)
 uint8_t   g_ligneIdx            = 0;   // index dans LigneId (0..COUNT-1)
 uint8_t   g_gareListIdx         = 0;   // index dans g_garesOfLigne[]
 
-// Suivi de la dernière sélection affichée — évite de rappeler showScrolling/showText
-// à chaque frame (ce qui remettrait le scroll à 0 toutes les 20 ms).
+// Suivi de la dernière sélection affichée sur le 14 segments — évite de rappeler
+// showScrolling/showText à chaque frame (ce qui remettrait le scroll à 0 toutes les 20 ms).
 uint8_t   g_lastDisplayedLigne    = 0xFF;
 uint8_t   g_lastDisplayedGare     = 0xFF;
 uint8_t   g_lastDisplayedTimerSec = 0xFF;
@@ -55,8 +70,8 @@ constexpr uint32_t INTRO_BANNER_DURATION_MS = 5000;
 constexpr uint8_t  DEFAULT_CAROUSEL_SEC  = 3;
 constexpr uint8_t  MIN_CAROUSEL_SEC      = 1;
 constexpr uint8_t  MAX_CAROUSEL_SEC      = 60;
-constexpr uint32_t CAROUSEL_INTRO_MS     = 900;
-constexpr uint32_t TIMER_EDIT_TIMEOUT_MS = 6000;
+constexpr uint32_t CAROUSEL_INTRO_MS     = 900;  // Durée d'affichage du mot "AUTO" à l'entrée
+constexpr uint32_t TIMER_EDIT_TIMEOUT_MS = 6000; // Auto-validation après 6 s sans action
 
 uint8_t   g_carouselLigneIdx        = 0;
 uint8_t   g_carouselIntervalSec     = DEFAULT_CAROUSEL_SEC;
@@ -76,18 +91,18 @@ uint32_t g_blinkLast  = 0;
 bool     g_blinkState = true;
 constexpr uint32_t BLINK_PERIOD_MS = 400;
 
-// Nombre total de lignes
+// Nombre total de lignes RER Vaud
 constexpr uint8_t NB_LIGNES = (uint8_t)LigneId::COUNT;
 
 // ---------------------------------------------------------------------------
-// Effet Serpentin (affichage progressif LED par LED en laissant la traînée)
+// Moteur Serpentin (tracé progressif LED par LED en laissant la traînée)
 // ---------------------------------------------------------------------------
-constexpr uint16_t DEFAULT_SERP_MS   = 45;
-constexpr uint16_t MIN_SERP_MS       = 15;
-constexpr uint16_t MAX_SERP_MS       = 300;
-constexpr uint32_t SERP_BANNER_MS    = 1800;
-constexpr uint32_t SERP_LOOP_HOLD_MS = 800;
-constexpr uint8_t  MAX_TRACE_STEPS   = 112;
+constexpr uint16_t DEFAULT_SERP_MS   = 45;   // Vitesse par défaut (ms/LED)
+constexpr uint16_t MIN_SERP_MS       = 15;   // Vitesse maximale (très rapide)
+constexpr uint16_t MAX_SERP_MS       = 300;  // Vitesse minimale (très lent)
+constexpr uint32_t SERP_BANNER_MS    = 1800; // Durée de la bannière de confirmation Web ("SOFF"/"S 45")
+constexpr uint32_t SERP_LOOP_HOLD_MS = 800;  // Pause ligne pleine avant relance en mode boucle
+constexpr uint8_t  MAX_TRACE_STEPS   = 112;  // Capacité max de LEDs ordonnées pour une ligne
 
 bool      g_serpEnabled       = false;
 bool      g_serpLoop          = false;
@@ -96,18 +111,21 @@ bool      g_serpLoaded        = false;
 bool      g_serpBannerActive  = false;
 uint32_t  g_serpBannerUntil   = 0;
 
+/** @brief Une étape élémentaire du tracé Serpentin (LED physique + indicateur gare/rail). */
 struct TraceStep {
     LedRef led;
     bool   isGare;
 };
 
+/** @brief Chaîne ordonnée de gares décrivant une branche complète d'une ligne pour le tracé progressif. */
 struct ExploreChain {
     uint8_t ligne;
     uint8_t gares[14];
     uint8_t len;
 };
 
-// Chaînes ordonnées de bout en bout (identiques au tracé physique PCB)
+// Chaînes ordonnées de bout en bout (identiques au tracé physique PCB ; certaines lignes en Y
+// comme S5, S30 ou S52 comportent 2 chaînes parcourues séquentiellement).
 const ExploreChain EXPLORE_CHAINS[] = {
     { (uint8_t)LigneId::R1,   {26, 27, 11, 12, 13, 14, 15, 16, 17, 18}, 10 },
     { (uint8_t)LigneId::R2,   {26, 27, 11, 12, 13, 14, 15, 16, 17},      9 },
@@ -129,6 +147,7 @@ const ExploreChain EXPLORE_CHAINS[] = {
 };
 constexpr uint8_t NB_EXPLORE_CHAINS = sizeof(EXPLORE_CHAINS) / sizeof(EXPLORE_CHAINS[0]);
 
+// Buffer et curseurs d'avancement du Serpentin pour la ligne courante
 TraceStep g_traceSteps[MAX_TRACE_STEPS];
 uint8_t   g_traceCount      = 0;
 uint8_t   g_traceLigne      = 0xFF;
@@ -146,10 +165,13 @@ bool      g_lastPaintedBlinkOn       = false;
 LineColor g_lastPaintedColor         = {0, 0, 0};
 
 // ---------------------------------------------------------------------------
-// Persistance NVS (Carrousel + Serpentin)
+// Persistance NVS (Carrousel + Serpentin dans le namespace "trainboard")
 // ---------------------------------------------------------------------------
 bool g_carouselIntervalLoaded = false;
 
+/**
+ * @brief Charge depuis la mémoire flash NVS les réglages Carrousel (`car_sec`) et Serpentin (`serp_*`).
+ */
 void loadExplorePrefs() {
     Preferences prefs;
     if (prefs.begin("trainboard", true)) {
@@ -175,6 +197,7 @@ void loadExplorePrefs() {
     g_serpLoaded             = true;
 }
 
+/** @brief Sauvegarde la durée d'alternance du carrousel (`car_sec`) en NVS. */
 void saveCarouselInterval() {
     Preferences prefs;
     if (prefs.begin("trainboard", false)) {
@@ -183,6 +206,7 @@ void saveCarouselInterval() {
     }
 }
 
+/** @brief Sauvegarde les réglages du Serpentin (`serp_en`, `serp_lp`, `serp_ms`) en NVS. */
 void saveSerpentinPrefs() {
     Preferences prefs;
     if (prefs.begin("trainboard", false)) {
@@ -196,6 +220,13 @@ void saveSerpentinPrefs() {
 // ---------------------------------------------------------------------------
 // Construction de la séquence ordonnée des LEDs d'une ligne pour le serpentin
 // ---------------------------------------------------------------------------
+/**
+ * @brief Extrait dans l'ordre géographique `gareA -> gareB` les LEDs physiques d'un tronçon de la ligne `id`.
+ *
+ * Gère les mêmes 3 particularités de câblage multi-bus / inversé du PCB que `ModeLive` :
+ * `PALE(3)<->PAYE(21)`, `YVER(27)<->RENE(11)` et `KERZ(23)<->HORS(28)`, puis applique une
+ * heuristique d'orientation sur la proximité des indices LED avec `GARES[gareA]` / `GARES[gareB]`.
+ */
 uint8_t getOrderedSegLedsForLine(LigneId id, uint8_t gareA, uint8_t gareB,
                                  LedRef out[], uint8_t maxLeds) {
     uint8_t n = 0;
@@ -210,7 +241,7 @@ uint8_t getOrderedSegLedsForLine(LigneId id, uint8_t gareA, uint8_t gareB,
         return false;
     };
 
-    // Cas particulier 1 : PALE(3) <-> PAYE(21)
+    // Cas particulier 1 : PALE(3) <-> PAYE(21) (jonction {0,46} + Bus 0 décroissant + Bus 2)
     if ((gareA == 3 && gareB == 21) || (gareA == 21 && gareB == 3)) {
         for (uint8_t t = 0; t < NB_TRONCONS && n < maxLeds; t++) {
             if (TRONCONS[t].led.bus == 0 && TRONCONS[t].led.index == 46 && matchLineSeg(TRONCONS[t], 3, 21)) {
@@ -235,7 +266,7 @@ uint8_t getOrderedSegLedsForLine(LigneId id, uint8_t gareA, uint8_t gareB,
         return n;
     }
 
-    // Cas particulier 2 : YVER(27) <-> RENE(11)
+    // Cas particulier 2 : YVER(27) <-> RENE(11) (traverse Bus 3, puis Bus 0, puis Bus 1)
     if ((gareA == 27 && gareB == 11) || (gareA == 11 && gareB == 27)) {
         const uint8_t busOrder[3] = {3, 0, 1};
         for (uint8_t b = 0; b < 3; b++) {
@@ -268,6 +299,7 @@ uint8_t getOrderedSegLedsForLine(LigneId id, uint8_t gareA, uint8_t gareB,
         return n;
     }
 
+    // Cas général : collecte des LEDs du couple (gareA, gareB) puis inversion si nécessaire
     for (uint8_t t = 0; t < NB_TRONCONS && n < maxLeds; t++) {
         if (matchLineSeg(TRONCONS[t], gareA, gareB)) {
             out[n++] = TRONCONS[t].led;
@@ -298,9 +330,10 @@ uint8_t getOrderedSegLedsForLine(LigneId id, uint8_t gareA, uint8_t gareB,
     return n;
 }
 
+/** @brief Ajoute une LED à la fin de `g_traceSteps[]` en ignorant les doublons consécutifs. */
 void pushTraceStep(LedRef led, bool isGare) {
     if (g_traceCount >= MAX_TRACE_STEPS) return;
-    // Évite les doublons consécutifs (gare commune entre 2 tronçons)
+    // Évite les doublons consécutifs (gare commune entre 2 tronçons adjacents)
     if (g_traceCount > 0 &&
         g_traceSteps[g_traceCount - 1].led.bus == led.bus &&
         g_traceSteps[g_traceCount - 1].led.index == led.index) {
@@ -309,6 +342,9 @@ void pushTraceStep(LedRef led, bool isGare) {
     g_traceSteps[g_traceCount++] = { led, isGare };
 }
 
+/**
+ * @brief Construit la séquence complète `g_traceSteps[]` (gares + rails) pour la ligne `id`.
+ */
 void buildTraceStepsForLigne(LigneId id) {
     g_traceCount = 0;
     g_traceLigne = (uint8_t)id;
@@ -329,6 +365,9 @@ void buildTraceStepsForLigne(LigneId id) {
     }
 }
 
+/**
+ * @brief Démarre (ou relance) l'animation Serpentin depuis la première LED de la ligne `id`.
+ */
 void startSerpentin(LigneId id, uint32_t nowMs) {
     if (g_traceLigne != (uint8_t)id || g_traceCount == 0) {
         buildTraceStepsForLigne(id);
@@ -339,6 +378,9 @@ void startSerpentin(LigneId id, uint32_t nowMs) {
     g_forceLedRepaint = true;
 }
 
+/**
+ * @brief Invalide le cache de l'afficheur 14 segments pour forcer une mise à jour au prochain `doRender()`.
+ */
 void invalidateDisplayCache() {
     g_lastDisplayedLigne    = 0xFF;
     g_lastDisplayedGare     = 0xFF;
@@ -346,6 +388,9 @@ void invalidateDisplayCache() {
     g_lastDisplayedLevel    = (g_level == NavLevel::LIGNE) ? NavLevel::GARE : NavLevel::LIGNE;
 }
 
+/**
+ * @brief Bascule dans le mode Carrousel automatique (`AUTO`) à partir de la première ligne (R1).
+ */
 void enterCarousel(uint32_t nowMs) {
     g_level                = NavLevel::CAROUSEL;
     g_carouselLigneIdx     = 0;
@@ -357,6 +402,12 @@ void enterCarousel(uint32_t nowMs) {
     DisplayDriver::showText("AUTO");
 }
 
+/**
+ * @brief Fait avancer la minuterie du Carrousel et passe à la ligne suivante à échéance.
+ *
+ * Tant que la bannière `"AUTO"` est affichée ou que le Serpentin n'a pas fini de dessiner
+ * la ligne courante, le chrono est figé pour garantir la pleine durée d'exposition configurée.
+ */
 void updateCarouselTick(uint32_t nowMs) {
     if (g_carouselIntroActive) {
         if (nowMs - g_carouselIntroStartMs >= CAROUSEL_INTRO_MS) {
@@ -381,15 +432,26 @@ void updateCarouselTick(uint32_t nowMs) {
 }
 
 // ---------------------------------------------------------------------------
-// Helpers : LED de la ligne
+// Helpers : rendu LED de la ligne (plein ou animation Serpentin + cache)
 // ---------------------------------------------------------------------------
 
-// Allume toutes les LEDs appartenant à la ligne id (avec animation serpentin + traînée si active).
-// gareHighlightIdx : si >= 0, fait clignoter cette gare en blanc (niveau GARE).
+/**
+ * @brief Peint les LEDs de la ligne `id` (en mode statique complet ou en animation Serpentin).
+ *
+ * Fonctionnement :
+ * 1. Si le Serpentin est actif et qu'aucune gare n'est focalisée (`gareHighlightIdx < 0`),
+ *    fait avancer l'index `g_traceCurIdx` selon `g_serpSpeedMs`, relance le tracé après
+ *    `SERP_LOOP_HOLD_MS` si le mode boucle est actif, et dessine la traînée (tête en blanc
+ *    pur, rails en couleur pleine, gares à 50 % d'intensité).
+ * 2. Une fois le tracé terminé (ou si le Serpentin est désactivé), compare l'état courant au
+ *    cache `g_lastPainted*` afin de court-circuiter `LedDriver::showAll()` (~30 ms) dès que
+ *    rien n'a changé.
+ * 3. Si `gareHighlightIdx >= 0`, la gare ciblée clignote en blanc pur selon `blinkOn`.
+ */
 void paintLigne(LigneId id, int gareHighlightIdx, bool blinkOn, uint32_t nowMs) {
     LineColor c = colorForLigne(id, nowMs);
 
-    // Si le serpentin est actif (en vue ligne ou carrousel) et en cours de tracé :
+    // 1) Branche animation Serpentin (vue ligne, carrousel ou aperçu Settings)
     if (g_serpEnabled && gareHighlightIdx < 0) {
         if (g_traceLigne != (uint8_t)id) {
             startSerpentin(id, nowMs);
@@ -402,6 +464,7 @@ void paintLigne(LigneId id, int gareHighlightIdx, bool blinkOn, uint32_t nowMs) 
             startSerpentin(id, nowMs);
         }
         if (!g_traceFinished && g_traceCount > 0) {
+            // Avancement temporel indépendant du framerate (rattrape plusieurs pas si une frame a tardé)
             uint32_t elapsed = nowMs - g_traceLastStepMs;
             if (elapsed >= g_serpSpeedMs) {
                 uint32_t inc = elapsed / g_serpSpeedMs;
@@ -416,6 +479,7 @@ void paintLigne(LigneId id, int gareHighlightIdx, bool blinkOn, uint32_t nowMs) 
                 g_forceLedRepaint = true;
             }
             if (!g_traceFinished) {
+                // Court-circuit cache pendant la progression du Serpentin entre deux pas
                 if (!g_forceLedRepaint &&
                     g_lastPaintedLigne == (uint8_t)id &&
                     g_lastPaintedColor.r == c.r &&
@@ -435,7 +499,7 @@ void paintLigne(LigneId id, int gareHighlightIdx, bool blinkOn, uint32_t nowMs) 
                         // Tête du serpentin en blanc vif
                         LedDriver::setPixel(st.led.bus, st.led.index, 255, 255, 255);
                     } else if (st.isGare) {
-                        // Gare traversée dans la traînée
+                        // Gare traversée dans la traînée (atténuée 50 % pour contraster avec les rails)
                         LedDriver::setPixel(st.led.bus, st.led.index, c.r >> 1, c.g >> 1, c.b >> 1);
                     } else {
                         // Rail allumé dans la traînée
@@ -450,6 +514,7 @@ void paintLigne(LigneId id, int gareHighlightIdx, bool blinkOn, uint32_t nowMs) 
         }
     }
 
+    // 2) Court-circuit cache LED en vue statique (évite ~30 ms de transfert RMT inutile)
     if (!g_forceLedRepaint &&
         g_lastPaintedLigne == (uint8_t)id &&
         g_lastPaintedGareHighlight == gareHighlightIdx &&
@@ -468,7 +533,7 @@ void paintLigne(LigneId id, int gareHighlightIdx, bool blinkOn, uint32_t nowMs) 
 
     LedDriver::clearAll();
 
-    // Tronçons
+    // 3) Peinture de tous les tronçons appartenant à la ligne `id`
     for (uint8_t t = 0; t < NB_TRONCONS; t++) {
         const Troncon& tr = TRONCONS[t];
         for (uint8_t l = 0; l < tr.nbLignes; l++) {
@@ -479,7 +544,7 @@ void paintLigne(LigneId id, int gareHighlightIdx, bool blinkOn, uint32_t nowMs) 
         }
     }
 
-    // Gares : allume dans la couleur de la ligne (ou blanc si blink actif)
+    // 4) Peinture des gares desservies (couleur de ligne à 50 %, ou clignotement blanc si sélectionnée)
     for (uint8_t g = 0; g < NB_GARES; g++) {
         const Gare& ga = GARES[g];
         if (!ga.pivotAPI) continue; // skip gare virtuelle HORS
@@ -518,7 +583,9 @@ void paintLigne(LigneId id, int gareHighlightIdx, bool blinkOn, uint32_t nowMs) 
     LedDriver::showAll();
 }
 
-// Collecte tous les indices de gares référencés dans les tronçons de la ligne id.
+/**
+ * @brief Collecte sans doublon les indices `GARES[]` de toutes les gares physiques desservies par la ligne `id`.
+ */
 uint8_t collectGaresForLigne(LigneId id, uint8_t out[], uint8_t maxOut) {
     uint8_t count = 0;
     bool seen[64] = {};
@@ -543,12 +610,12 @@ uint8_t collectGaresForLigne(LigneId id, uint8_t out[], uint8_t maxOut) {
     return count;
 }
 
-// Reconstruit g_garesOfLigne[] pour la ligne id.
+/** @brief Reconstruit le tableau interne `g_garesOfLigne[]` pour la ligne `id`. */
 void buildGareList(LigneId id) {
     g_nbGaresOfLigne = collectGaresForLigne(id, g_garesOfLigne, MAX_GARES_PAR_LIGNE);
 }
 
-// Demandes thread-safe depuis l'interface Web (appliquées sur Core 1 dans doRender)
+// Boîtes aux lettres atomiques Core 0 (Web) -> Core 1 (`applyWebRequests`)
 std::atomic<int8_t>  g_webReqLigne{-1};     // 0..NB_LIGNES-1 = ligne manuelle
 std::atomic<bool>    g_webReqCarousel{false};
 std::atomic<int8_t>  g_webReqGare{-2};      // -2 = aucun, -1 = toute la ligne, >=0 = index GARES[]
@@ -557,6 +624,9 @@ std::atomic<int8_t>  g_webReqSerpLoop{-1};  // -1 = inchangé, 0 = OFF, 1 = ON
 std::atomic<int16_t> g_webReqSerpMs{-1};    // <=0 = inchangé, sinon 15..300 ms/LED
 std::atomic<bool>    g_webReqSerpReplay{false};
 
+/**
+ * @brief Affiche brièvement (1,8 s) le retour visuel Serpentin (`"SOFF"` ou `"S 45"` / `"S160"`) sur le 14 segments.
+ */
 void showSerpentinBanner(uint32_t nowMs) {
     char buf[8];
     if (!g_serpEnabled) {
@@ -572,6 +642,12 @@ void showSerpentinBanner(uint32_t nowMs) {
     invalidateDisplayCache();
 }
 
+/**
+ * @brief Consomme et applique sur Core 1 toutes les commandes atomiques postées depuis l'interface Web.
+ *
+ * Traite dans l'ordre : réglages/replay Serpentin (avec persistance NVS), activation du Carrousel,
+ * sélection directe d'une ligne, puis sélection/désélection d'une gare sur la ligne active.
+ */
 void applyWebRequests(uint32_t nowMs) {
     int8_t reqSEn = g_webReqSerpEn.exchange(-1);
     int8_t reqSLp = g_webReqSerpLoop.exchange(-1);
@@ -660,8 +736,15 @@ void applyWebRequests(uint32_t nowMs) {
 }
 
 // ---------------------------------------------------------------------------
-// Rendu selon le niveau courant
+// Boucle de rendu principale selon l'état `g_level` courant
 // ---------------------------------------------------------------------------
+/**
+ * @brief Exécute un cycle de rendu complet du Mode Exploration sur Core 1.
+ *
+ * Gère les requêtes Web, l'expiration des bannières temporaires, l'auto-validation
+ * après 6 s des menus d'édition (`CAROUSEL_TIMER`, `SETTINGS`), puis délègue la
+ * mise à jour du 14 segments et des LEDs à la branche correspondant à `g_level`.
+ */
 void doRender() {
     uint32_t now = millis();
     applyWebRequests(now);
@@ -710,7 +793,7 @@ void doRender() {
 
     } else if (g_level == NavLevel::GARE) {
         LigneId id = (LigneId)g_ligneIdx;
-        // Clignotement
+        // Clignotement blanc de la gare focalisée
         if (now - g_blinkLast >= BLINK_PERIOD_MS) {
             g_blinkLast = now;
             g_blinkState = !g_blinkState;
@@ -767,6 +850,7 @@ void doRender() {
         paintLigne(id, -1, true, now);
 
     } else { // NavLevel::SETTINGS (Page 0: Vitesse serpentin, Page 1: Boucle, Page 2: Durée carrousel)
+        // Laisse l'aperçu visuel (ligne courante ou carrousel) s'animer en direct pendant les réglages
         if (g_levelBeforeSettings == NavLevel::CAROUSEL) {
             updateCarouselTick(now);
         }
@@ -782,10 +866,16 @@ void doRender() {
 } // namespace anon
 
 // ===========================================================================
-// Interface publique
+// Interface publique ModeExplore
 // ===========================================================================
 namespace ModeExplore {
 
+/**
+ * @brief Initialise le Mode Exploration lors de son activation par ModeManager.
+ *
+ * Charge les préférences NVS (Carrousel + Serpentin), démarre sur la première ligne (R1)
+ * avec la bannière défilante `"MODE LIGNE"` pendant 5 s, puis exécute un premier rendu.
+ */
 void begin() {
     loadExplorePrefs();
     g_level                = NavLevel::LIGNE;
@@ -804,10 +894,12 @@ void begin() {
     doRender();
 }
 
+/** @brief Point d'entrée de rendu périodique appelé par la boucle Core 1. */
 void render() {
     doRender();
 }
 
+/** @brief Force le redessin complet des LEDs et de l'afficheur 14 segments (ex. changement de luminosité). */
 void refreshDisplay() {
     g_introBannerActive   = false;
     g_carouselIntroActive = false;
@@ -817,11 +909,13 @@ void refreshDisplay() {
     doRender();
 }
 
+/** @brief Retourne l'intervalle d'alternance du Carrousel en secondes (charge la NVS si besoin). */
 uint8_t getCarouselIntervalSec() {
     if (!g_carouselIntervalLoaded) loadExplorePrefs();
     return g_carouselIntervalSec;
 }
 
+/** @brief Met à jour l'intervalle du Carrousel (borné 1..60 s) avec sauvegarde NVS optionnelle. */
 void setCarouselIntervalSec(uint8_t sec, bool saveNvs) {
     if (sec < MIN_CAROUSEL_SEC) sec = MIN_CAROUSEL_SEC;
     if (sec > MAX_CAROUSEL_SEC) sec = MAX_CAROUSEL_SEC;
@@ -830,21 +924,27 @@ void setCarouselIntervalSec(uint8_t sec, bool saveNvs) {
     if (saveNvs) saveCarouselInterval();
 }
 
+/** @brief Retourne `true` si l'animation Serpentin est activée. */
 bool isSerpentinEnabled() {
     if (!g_serpLoaded) loadExplorePrefs();
     return g_serpEnabled;
 }
 
+/** @brief Retourne `true` si l'animation Serpentin boucle automatiquement. */
 bool isSerpentinLoop() {
     if (!g_serpLoaded) loadExplorePrefs();
     return g_serpLoop;
 }
 
+/** @brief Retourne la vitesse du Serpentin en ms/LED (15..300 ms). */
 uint16_t getSerpentinSpeedMs() {
     if (!g_serpLoaded) loadExplorePrefs();
     return g_serpSpeedMs;
 }
 
+/**
+ * @brief Capture l'état courant du Mode Exploration pour l'endpoint `/api/mode_ctrl` (Core 0).
+ */
 void getWebState(WebState& out) {
     NavLevel lvl = (g_level == NavLevel::SETTINGS) ? g_levelBeforeSettings : g_level;
     out.isCarousel       = (lvl == NavLevel::CAROUSEL || lvl == NavLevel::CAROUSEL_TIMER);
@@ -860,10 +960,12 @@ void getWebState(WebState& out) {
     out.serpentinMs      = getSerpentinSpeedMs();
 }
 
+/** @brief Expose `collectGaresForLigne()` au serveur Web pour construire la liste des chips de gares. */
 uint8_t getGaresForLigne(LigneId id, uint8_t out[], uint8_t maxOut) {
     return collectGaresForLigne(id, out, maxOut);
 }
 
+/** @brief Poste une demande atomique de sélection de ligne manuelle depuis le Web. */
 void requestSelectLigne(uint8_t ligneIdx) {
     if (ligneIdx < NB_LIGNES) {
         g_webReqCarousel.store(false);
@@ -871,15 +973,18 @@ void requestSelectLigne(uint8_t ligneIdx) {
     }
 }
 
+/** @brief Poste une demande atomique de démarrage du Carrousel `AUTO` depuis le Web. */
 void requestStartCarousel() {
     g_webReqLigne.store(-1);
     g_webReqCarousel.store(true);
 }
 
+/** @brief Poste une demande atomique de sélection/désélection de gare depuis le Web. */
 void requestSelectGare(int8_t gareIdx) {
     g_webReqGare.store(gareIdx);
 }
 
+/** @brief Poste une demande atomique de configuration / replay du Serpentin depuis le Web. */
 void requestSetSerpentin(int8_t enabled, int16_t speedMs, bool replay, int8_t loop) {
     if (enabled >= 0) g_webReqSerpEn.store(enabled ? 1 : 0);
     if (loop >= 0)    g_webReqSerpLoop.store(loop ? 1 : 0);
@@ -887,10 +992,15 @@ void requestSetSerpentin(int8_t enabled, int16_t speedMs, bool replay, int8_t lo
     if (replay)       g_webReqSerpReplay.store(true);
 }
 
+/** @brief Indique à ModeManager si le menu embarqué Settings (3 pages) est ouvert. */
 bool isInSettingsMenu() {
     return (g_level == NavLevel::SETTINGS);
 }
 
+/**
+ * @brief Affiche sur le 14 segments la valeur de la page active du menu Settings :
+ *        Page 0 = `"SOFF"` / `"S 45"` / `"S160"`, Page 1 = `"LOFF"` / `"L ON"`, Page 2 = `"T 3S"`..`"T60S"`.
+ */
 static void displaySettingsPage() {
     char buf[8];
     if (g_settingsPage == 0) {
@@ -905,6 +1015,14 @@ static void displaySettingsPage() {
     DisplayDriver::showText(buf);
 }
 
+/**
+ * @brief Ajuste le paramètre de la page courante du menu Settings selon `delta`, sauvegarde en NVS
+ *        et relance immédiatement l'aperçu visuel sur les LEDs.
+ *
+ * - **Page 0 (Vitesse Serpentin)** : parcourt la table non-linéaire `PRESETS[]` (`OFF`, `15`..`300` ms/LED).
+ * - **Page 1 (Boucle Serpentin)** : rotation droite = `L ON` (active aussi le Serpentin si éteint), gauche = `LOFF`.
+ * - **Page 2 (Durée Carrousel)** : pas fin de 1 s entre 1 et 15 s, puis pas de 5 s entre 15 et 60 s.
+ */
 static void adjustCurrentSettingsPage(int delta) {
     if (delta == 0) return;
     if (!g_serpLoaded) loadExplorePrefs();
@@ -915,7 +1033,7 @@ static void adjustCurrentSettingsPage(int delta) {
                       ? g_carouselLigneIdx : g_ligneIdx;
 
     if (g_settingsPage == 0) {
-        // Page 0 : Vitesse serpentin (SOFF, S 15 .. S300 ms/LED)
+        // Page 0 : Vitesse serpentin (SOFF, S 15 .. S300 ms/LED) via paliers ergonomiques
         static const uint16_t PRESETS[] = { 0, 15, 25, 35, 45, 60, 80, 100, 130, 160, 200, 250, 300 };
         constexpr int NB_P = sizeof(PRESETS) / sizeof(PRESETS[0]);
 
@@ -985,6 +1103,10 @@ static void adjustCurrentSettingsPage(int delta) {
     displaySettingsPage();
 }
 
+/**
+ * @brief Valide la page courante du menu Settings (clic court Encodeur ou Nav2) :
+ *        passe Page 0 -> Page 1 -> Page 2, puis sauvegarde en NVS et revient au niveau précédent.
+ */
 void handleSettingsOk() {
     if (g_level != NavLevel::SETTINGS) return;
     g_settingsLastActMs = millis();
@@ -1000,6 +1122,9 @@ void handleSettingsOk() {
     }
 }
 
+/**
+ * @brief Geste « maintien Nav2 + rotation encodeur » : ouvre le menu Settings (Page 0) et ajuste.
+ */
 void handleSerpentinDelta(int delta) {
     if (delta == 0) return;
     if (!g_serpLoaded) loadExplorePrefs();
@@ -1019,6 +1144,15 @@ void handleSerpentinDelta(int delta) {
     adjustCurrentSettingsPage(delta);
 }
 
+/**
+ * @brief Traite une rotation de l'encodeur rotatif selon le niveau courant (`g_level`).
+ *
+ * - `SETTINGS` : ajuste la page courante du menu réglages.
+ * - `LIGNE` : défilement circulaire sur les 14 lignes + 1 position supplémentaire pour entrer en `CAROUSEL`.
+ * - `CAROUSEL` : quitte le mode automatique et revient sur la ligne adjacente (`R1` ou `S52`).
+ * - `CAROUSEL_TIMER` : ajuste la durée d'alternance (1..15 s pas de 1 s, 15..60 s pas de 5 s).
+ * - `GARE` : défilement circulaire parmi les gares physiques desservies par la ligne active.
+ */
 void handleEncoderDelta(int delta) {
     if (g_introBannerActive) {
         g_introBannerActive = false;
@@ -1093,6 +1227,12 @@ void handleEncoderDelta(int delta) {
     }
 }
 
+/**
+ * @brief Traite un appui court ou long sur le bouton de l'encodeur rotatif.
+ *
+ * - **Appui court** : bascule `LIGNE <-> GARE`, `CAROUSEL <-> CAROUSEL_TIMER`, ou avance dans `SETTINGS`.
+ * - **Appui long** : sauvegarde et ferme immédiatement `SETTINGS` ou `CAROUSEL_TIMER`, ou ramène au niveau `LIGNE`.
+ */
 void handleEncoderButton(ButtonEventType type) {
     if (g_introBannerActive) {
         g_introBannerActive = false;

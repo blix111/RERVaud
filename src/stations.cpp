@@ -351,7 +351,11 @@ const Troncon TRONCONS[] = {
 const uint8_t NB_TRONCONS = sizeof(TRONCONS) / sizeof(TRONCONS[0]);
 
 // =============================================================================
+// Fonctions utilitaires sur le référentiel des gares
+// =============================================================================
 
+/// Recherche l'index d'une gare dans GARES[] à partir de son code court 4 car. (insensible à la casse).
+/// Retourne -1 si aucun code ne correspond.
 int findGareIndexByCode(const char* nomCourt) {
     for (uint8_t i = 0; i < NB_GARES; i++) {
         if (strcasecmp(GARES[i].nomCourt, nomCourt) == 0) return i;
@@ -359,6 +363,8 @@ int findGareIndexByCode(const char* nomCourt) {
     return -1;
 }
 
+/// Convertit la fréquentation journalière (voyageurs/jour CFF) d'une gare en 6 paliers (10%..100%)
+/// utilisés par le mode PAX (affluence) pour moduler l'intensité lumineuse des LEDs de gare.
 uint8_t affluencePercentForGare(const Gare& g) {
     if (g.voyageurs > 100000) return 100;
     if (g.voyageurs > 30000)  return 80;
@@ -368,6 +374,7 @@ uint8_t affluencePercentForGare(const Gare& g) {
     return 10;
 }
 
+/// Retourne la couleur RGB associée au statut d'accessibilité LHand (mode PMR).
 LineColor colorForLHand(LHandStatus status) {
     switch (status) {
         case LHandStatus::CONFORME:     return LineColor{0x00, 0xE6, 0x00}; // Vert : conforme entièrement

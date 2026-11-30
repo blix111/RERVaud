@@ -1,3 +1,22 @@
+/**
+ * @file wifi_manager.cpp
+ * @brief Gestionnaire Wi-Fi AP+STA permanent, portail captif DNS, mDNS (`trainboard.local`) et API Web REST (Core 0).
+ *
+ * Architecture réseau & Web sur Core 0 :
+ * - **Mode dual AP+STA permanent** : le point d'accès `TrainBoard-Setup` (`192.168.4.1`) reste actif
+ *   en permanence avec un serveur DNS wildcard (`DNSServer` sur port 53) afin de déclencher
+ *   automatiquement le portail captif sur iOS, Android, Windows et Firefox même si le Wi-Fi domestique
+ *   est absent ou mal configuré. En parallèle, l'interface STA se connecte au réseau enregistré en NVS
+ *   et publie le service mDNS `http://trainboard.local`.
+ * - **Découplage Web / API `search.ch`** : `handleWeb()` tourne indépendamment de `taskCore0Network`
+ *   pour servir instantanément le HTML stocké en flash (`PORTAL_HTML` en PROGMEM) et l'API REST JSON
+ *   sans jamais attendre la fin d'une requête HTTP `search.ch`.
+ * - **Zéro fragmentation heap** : toutes les réponses JSON sont assemblées manuellement dans un tampon
+ *   statique unique `g_jsonBuf[5632]` (Core 0 uniquement), évitant les allocations dynamiques `String`.
+ * - **Synchronisation inter-cœurs** : les commandes utilisateur (`/api/mode`, `/api/settings`,
+ *   `/api/mode_ctrl`, `/api/poll`) sont transmises à Core 1 ou à `taskCore0Network` via des variables
+ *   `std::atomic`, et les lectures de `g_sharedData` se font sous `g_dataMutex`.
+ */
 #include "wifi_manager.h"
 #include "shared_state.h"
 #include "led_driver.h"
@@ -21,38 +40,43 @@
 #include <stdlib.h>
 
 namespace {
+  // --- État de la machine d'états Wi-Fi et identifiants chargés depuis NVS ---
   WifiManager::State currentState = WifiManager::State::IDLE;
 
-  char ssid[33] = "";
-  char pass[65] = "";
+  char ssid[33] = ""; ///< SSID STA courant (max 32 octets IEEE 802.11 + '\0')
+  char pass[65] = ""; ///< Clé WPA/WPA2 STA courante (max 64 octets + '\0')
 
-  uint32_t connectStart        = 0;
-  uint32_t lastReconnect       = 0;
-  uint32_t lastWebActivityMs   = 0;
-  bool     mdnsStarted         = false;
+  uint32_t connectStart        = 0;     ///< Horodatage millis() de la tentative STA en cours
+  uint32_t lastReconnect       = 0;     ///< Horodatage de la dernière tentative de reconnexion
+  uint32_t lastWebActivityMs   = 0;     ///< Horodatage de la dernière requête HTTP reçue sur le portail
+  bool     mdnsStarted         = false; ///< Empêche de réinitialiser mDNS inutilement
 
-  constexpr uint32_t CONNECT_TIMEOUT_MS   = 15000;
-  constexpr uint32_t RECONNECT_PERIOD_MS  = 30000;
-  constexpr uint32_t PORTAL_RETRY_MS      = 60000;
-  constexpr uint32_t WEB_ACTIVE_WINDOW_MS = 2500;
-  constexpr uint8_t  MAX_SCAN_NETS        = 20;
+  // Temporisations de la supervision Wi-Fi et de la fenêtre d'activité Web
+  constexpr uint32_t CONNECT_TIMEOUT_MS   = 15000; ///< Timeout de connexion STA avant bascule AP seul
+  constexpr uint32_t RECONNECT_PERIOD_MS  = 30000; ///< Intervalle minimal entre tentatives après coupure STA
+  constexpr uint32_t PORTAL_RETRY_MS      = 60000; ///< Retentative discrète STA toutes les 60 s en mode AP
+  constexpr uint32_t WEB_ACTIVE_WINDOW_MS = 2500;  ///< Durée pendant laquelle le Web est considéré actif
+  constexpr uint8_t  MAX_SCAN_NETS        = 20;    ///< Nombre max de SSID uniques retournés par `/scan`
 
-  WebServer* server = nullptr;
-  DNSServer* dns    = nullptr;
+  WebServer* server = nullptr; ///< Serveur HTTP embarqué (port 80)
+  DNSServer* dns    = nullptr; ///< Serveur DNS wildcard (port 53 -> 192.168.4.1 pour le portail captif)
 
   // Buffer JSON statique partagé entre les endpoints HTTP (Core 0 uniquement, zéro fragmentation)
   char g_jsonBuf[5632];
 
+  /** @brief Entrée dédupliquée et triée d'un réseau Wi-Fi détecté par `WiFi.scanNetworks()`. */
   struct ScannedNet {
     char ssid[33];
     int32_t rssi;
     bool enc;
   };
 
+  /** @brief Marque une activité HTTP récente (ralentit légèrement le polling `search.ch` et suspend les retries STA). */
   void markWebActivity() {
     lastWebActivityMs = millis();
   }
 
+  /** @brief Concatène une chaîne brute dans un tampon fixe sans risque de débordement. */
   void appendRaw(char* dst, size_t dstSize, size_t& pos, const char* txt) {
     while (*txt && pos + 1 < dstSize) {
       dst[pos++] = *txt++;
@@ -60,6 +84,10 @@ namespace {
     dst[pos] = '\0';
   }
 
+  /**
+   * @brief Sérialise une chaîne C en littéral JSON entouré de guillemets avec échappement `"` et `\`.
+   * Ignore les caractères de contrôle `< 0x20` pour garantir un JSON strictement valide.
+   */
   void appendJsonStr(char* dst, size_t dstSize, size_t& pos, const char* src) {
     if (pos + 2 >= dstSize) return;
     dst[pos++] = '"';
@@ -80,6 +108,7 @@ namespace {
     dst[pos] = '\0';
   }
 
+  /** @brief Échappe les caractères spéciaux HTML (`&`, `<`, `>`, `"`, `'`) avant injection dans une page de confirmation. */
   String escapeHtml(const String& in) {
     String out;
     out.reserve(in.length() + 16);
@@ -95,6 +124,7 @@ namespace {
     return out;
   }
 
+  /** @brief Convertit l'énumération `WifiManager::State` en chaîne lisible pour `/api/state`. */
   const char* stateLabel(WifiManager::State st) {
     switch (st) {
       case WifiManager::State::CONNECTED:     return "CONNECTED";
@@ -104,6 +134,7 @@ namespace {
     }
   }
 
+  /** @brief Envoie une réponse HTTP JSON avec en-têtes anti-cache stricts (`no-store`). */
   void sendJson(int code, const char* body) {
     server->sendHeader("Cache-Control", "no-store, no-cache, must-revalidate");
     server->send(code, "application/json; charset=utf-8", body);
@@ -860,14 +891,22 @@ window.addEventListener('DOMContentLoaded', () => {
 </html>)rawliteral";
 
   // =========================================================================
-  // Handlers HTTP
+  // Handlers HTTP — Portail Web & API REST JSON (Core 0)
   // =========================================================================
+
+  /** @brief `GET /` — Sert la page unique autonome stockée en flash PROGMEM (`PORTAL_HTML`). */
   void sendPortalPage() {
     markWebActivity();
     server->sendHeader("Cache-Control", "no-store, no-cache, must-revalidate");
     server->send_P(200, "text/html; charset=utf-8", PORTAL_HTML);
   }
 
+  /**
+   * @brief `GET /scan` — Lance (si `?refresh=1`) ou renvoie les résultats d'un scan Wi-Fi asynchrone.
+   *
+   * Déduplique les SSID identiques (réseaux mesh/répéteurs) en gardant le meilleur RSSI,
+   * puis trie la liste par puissance de signal décroissante avant sérialisation JSON.
+   */
   void handleScan() {
     markWebActivity();
     size_t pos = 0;
@@ -882,7 +921,7 @@ window.addEventListener('DOMContentLoaded', () => {
         WiFi.disconnect(false);
       }
       WiFi.scanDelete();
-      WiFi.scanNetworks(true, false);
+      WiFi.scanNetworks(true, false); // Scan asynchrone non bloquant
       n = WIFI_SCAN_RUNNING;
       SysLog::logf(SysLog::Level::INFO, "Scan Wi-Fi lance depuis le Web");
     } else if (n == WIFI_SCAN_FAILED && currentState == WifiManager::State::PORTAL_ACTIVE) {
@@ -900,6 +939,7 @@ window.addEventListener('DOMContentLoaded', () => {
       ScannedNet nets[MAX_SCAN_NETS];
       uint8_t count = 0;
 
+      // Déduplication par SSID en conservant le point d'accès ayant le RSSI le plus élevé
       for (int i = 0; i < n; i++) {
         String s = WiFi.SSID(i);
         if (s.length() == 0) continue;
@@ -921,6 +961,7 @@ window.addEventListener('DOMContentLoaded', () => {
         }
       }
 
+      // Tri par puissance de signal décroissante (RSSI le plus proche de 0 en tête)
       for (uint8_t i = 0; i < count; i++) {
         for (uint8_t j = i + 1; j < count; j++) {
           if (nets[j].rssi > nets[i].rssi) {
@@ -944,6 +985,9 @@ window.addEventListener('DOMContentLoaded', () => {
     sendJson(200, g_jsonBuf);
   }
 
+  /**
+   * @brief `POST /save` — Enregistre les nouveaux identifiants Wi-Fi (`s`, `p`) en NVS puis redémarre l'ESP32.
+   */
   void handleSave() {
     markWebActivity();
     String s = server->arg("s");
@@ -972,10 +1016,17 @@ window.addEventListener('DOMContentLoaded', () => {
       "</div></body></html>";
 
     server->send(200, "text/html; charset=utf-8", resp);
-    delay(1200);
+    delay(1200); // Laisse le temps au client HTTP de recevoir la page de confirmation avant le reboot
     ESP.restart();
   }
 
+  /**
+   * @brief `GET /api/state` — Retourne la télémétrie globale du TrainBoard en JSON.
+   *
+   * Agrège l'état Wi-Fi (STA/AP/RSSI), la synchronisation NTP, l'uptime, la mémoire heap libre,
+   * le mode actif, les luminosités LED/14-segments, les compteurs de santé API `search.ch`,
+   * les détails du dernier appel API (`SysLog::getLastApiCall`) et tous les réglages `g_settings`.
+   */
   void handleApiState() {
     markWebActivity();
     bool conn = (WiFi.status() == WL_CONNECTED);
@@ -1048,6 +1099,9 @@ window.addEventListener('DOMContentLoaded', () => {
     sendJson(200, g_jsonBuf);
   }
 
+  /**
+   * @brief `POST /api/mode` — Poste une demande atomique de changement de mode (`m=0..Mode::EXPLORE`) vers Core 1.
+   */
   void handleApiMode() {
     markWebActivity();
     if (!server->hasArg("m")) {
@@ -1063,6 +1117,10 @@ window.addEventListener('DOMContentLoaded', () => {
     sendJson(200, "{\"ok\":true}");
   }
 
+  /**
+   * @brief `POST /api/settings` — Met à jour les réglages visuels et avancés (avec bornage sécurisé)
+   *        et sauvegarde optionnellement en NVS (`save=1`) ou réinitialise par défaut (`reset=1`).
+   */
   void handleApiSettings() {
     markWebActivity();
     if (server->hasArg("reset")) {
@@ -1073,6 +1131,7 @@ window.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
+    // Les luminosités LED et 14 segments sont transmises par atomiques pour être appliquées sur Core 1
     if (server->hasArg("ledBright")) {
       int v = constrain(server->arg("ledBright").toInt(), 0, 100);
       g_pendingLedBright.store((int16_t)v);
@@ -1113,6 +1172,7 @@ window.addEventListener('DOMContentLoaded', () => {
     sendJson(200, "{\"ok\":true}");
   }
 
+  /** @brief `GET /api/logs` — Sérialise le tampon circulaire de logs système (`SysLog`). */
   void handleApiLogs() {
     markWebActivity();
     size_t pos = 0;
@@ -1123,12 +1183,17 @@ window.addEventListener('DOMContentLoaded', () => {
     sendJson(200, g_jsonBuf);
   }
 
+  /** @brief `POST /api/logs/clear` — Efface le tampon circulaire de logs système. */
   void handleApiLogsClear() {
     markWebActivity();
     SysLog::clear();
     sendJson(200, "{\"ok\":true}");
   }
 
+  /**
+   * @brief `GET /api/stations` — Liste toutes les gares pivots avec le nombre de courses RER Vaud
+   *        actuellement en cache passant par chacune d'elles.
+   */
   void handleApiStations() {
     markWebActivity();
     uint8_t cnt[NB_GARES_PIVOT] = {};
@@ -1166,6 +1231,10 @@ window.addEventListener('DOMContentLoaded', () => {
     sendJson(200, g_jsonBuf);
   }
 
+  /**
+   * @brief `GET /api/station?idx=N` — Retourne jusqu'à 16 départs triés chronologiquement
+   *        en cache pour la gare `idx` (utilisé par le tableau de diagnostic de l'onglet Avancé).
+   */
   void handleApiStationDetail() {
     markWebActivity();
     int idx = server->hasArg("idx") ? server->arg("idx").toInt() : -1;
@@ -1245,6 +1314,10 @@ window.addEventListener('DOMContentLoaded', () => {
     sendJson(200, g_jsonBuf);
   }
 
+  /**
+   * @brief `POST /api/poll` — Force immédiatement un appel `search.ch` sur toutes les gares (`all=1`)
+   *        ou sur une gare précise (`idx=N`) via l'atomique `g_forcePollGare`.
+   */
   void handleApiPoll() {
     markWebActivity();
     if (server->hasArg("all")) {
@@ -1261,6 +1334,7 @@ window.addEventListener('DOMContentLoaded', () => {
     sendJson(200, "{\"ok\":true}");
   }
 
+  /** @brief `POST /api/reboot` — Redémarre proprement l'ESP32-S3 après avoir accusé réception au navigateur. */
   void handleApiReboot() {
     markWebActivity();
     SysLog::logf(SysLog::Level::WARN, "Redemarrage demande depuis le Web");
@@ -1269,6 +1343,9 @@ window.addEventListener('DOMContentLoaded', () => {
     ESP.restart();
   }
 
+  /**
+   * @brief Sérialise le catalogue des 14 lignes RER Vaud (`idx`, `name`, couleur primaire hex `#rrggbb`).
+   */
   void appendLinesJson(char* dst, size_t dstSize, size_t& pos) {
     appendRaw(dst, dstSize, pos, "[");
     for (uint8_t i = 0; i < (uint8_t)LigneId::COUNT; i++) {
@@ -1282,6 +1359,15 @@ window.addEventListener('DOMContentLoaded', () => {
     appendRaw(dst, dstSize, pos, "]");
   }
 
+  /**
+   * @brief `GET /api/mode_ctrl` — Retourne le contexte interactif spécifique au mode actuellement actif.
+   *
+   * Permet à la télécommande Web (onglet Réglages) de s'adapter dynamiquement au mode affiché :
+   * - `EXPLORE` : état Carrousel/Serpentin, liste des lignes et gares de la ligne active.
+   * - `LIVE` / `LIVE_TRAINS` : filtre actif, train sélectionné et liste des trains en circulation.
+   * - `PAX` : gare focalisée et liste des gares avec leur pourcentage d'affluence.
+   * - `PMR` : gare focalisée et liste des gares avec leur couleur de conformité LHand.
+   */
   void handleApiModeCtrlGet() {
     markWebActivity();
     Mode cur = (Mode)g_currentMode.load();
@@ -1337,6 +1423,7 @@ window.addEventListener('DOMContentLoaded', () => {
 
       bool first = true;
       for (uint8_t i = 0; i < cnt; i++) {
+        // Garde une marge de sécurité de 200 octets pour ne jamais tronquer le JSON
         if (pos + 200 >= sizeof(g_jsonBuf)) break;
         if (!first) appendRaw(g_jsonBuf, sizeof(g_jsonBuf), pos, ",");
         first = false;
@@ -1410,6 +1497,13 @@ window.addEventListener('DOMContentLoaded', () => {
     sendJson(200, g_jsonBuf);
   }
 
+  /**
+   * @brief `POST /api/mode_ctrl` — Route les commandes de la télécommande Web vers le mode cible sur Core 1.
+   *
+   * Actions supportées : `explore_ligne`, `explore_carousel`, `explore_gare`, `explore_serpentin`,
+   * `live_train`, `live_filter`, `live_sync`, `pax_gare`, `pmr_gare`. Si le mode demandé diffère
+   * du mode actif, déclenche aussi la bascule de mode via `g_requestedMode`.
+   */
   void handleApiModeCtrlPost() {
     markWebActivity();
     String act = server->arg("action");
@@ -1471,8 +1565,13 @@ window.addEventListener('DOMContentLoaded', () => {
   }
 
   // =========================================================================
-  // Démarrage AP permanent + Serveur Web + Connexion STA
+  // Infrastructure AP+STA permanent, Portail Captif DNS & Serveur Web
   // =========================================================================
+
+  /**
+   * @brief Redirige en HTTP 302 vers le portail principal (supporte à la fois le portail captif
+   *        sur l'AP `192.168.4.1` et l'accès direct LAN via IP STA ou `trainboard.local`).
+   */
   void sendCaptiveRedirect() {
     String host = server->hostHeader();
     String staIp = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : String("");
@@ -1486,17 +1585,23 @@ window.addEventListener('DOMContentLoaded', () => {
     server->send(302, "text/plain", "");
   }
 
+  /**
+   * @brief Initialise (de façon idempotente) le mode dual `WIFI_AP_STA`, le point d'accès
+   *        `TrainBoard-Setup` (`192.168.4.1`), le serveur DNS wildcard et toutes les routes HTTP.
+   */
   void ensureApAndServer() {
     WiFi.mode(WIFI_AP_STA);
-    WiFi.setSleep(false); // Évite les pertes de paquets/DHCP sur l'AP en mode AP+STA
+    WiFi.setSleep(false); // Désactive le modem sleep : évite les pertes de paquets/DHCP sur l'AP en mode AP+STA
     WiFi.softAPConfig(IPAddress(192, 168, 4, 1), IPAddress(192, 168, 4, 1), IPAddress(255, 255, 255, 0));
     WiFi.softAP("TrainBoard-Setup");
 
+    // Serveur DNS captif : répond 192.168.4.1 à toute résolution de nom ("*") reçue sur l'AP
     if (!dns) {
       DNSServer* d = new DNSServer();
       d->start(53, "*", WiFi.softAPIP());
       dns = d;
     }
+    // Serveur HTTP embarqué (port 80) : portail, API REST et sondes de détection portail captif OS
     if (!server) {
       WebServer* s = new WebServer(80);
       s->on("/", HTTP_GET, sendPortalPage);
@@ -1529,6 +1634,7 @@ window.addEventListener('DOMContentLoaded', () => {
     }
   }
 
+  /** @brief Lance une tentative de connexion STA vers le réseau configuré tout en maintenant l'AP actif. */
   void startConnect() {
     ensureApAndServer();
     WiFi.setAutoReconnect(true);
@@ -1538,6 +1644,10 @@ window.addEventListener('DOMContentLoaded', () => {
     SysLog::logf(SysLog::Level::INFO, "Connexion Wi-Fi vers %s...", ssid);
   }
 
+  /**
+   * @brief Bascule en mode portail captif autonome (AP actif, reconnexion STA en pause)
+   *        et pré-lance optionnellement un scan asynchrone pour peupler immédiatement la liste Wi-Fi.
+   */
   void enterPortalOnly(bool triggerScan) {
     ensureApAndServer();
     WiFi.setAutoReconnect(false);
@@ -1554,7 +1664,17 @@ window.addEventListener('DOMContentLoaded', () => {
   }
 }
 
+// ===========================================================================
+// Interface publique WifiManager
+// ===========================================================================
 namespace WifiManager {
+  /**
+   * @brief Initialise le sous-système Wi-Fi au démarrage de `taskCore0Network`.
+   *
+   * Lit les identifiants `ssid` / `pass` en NVS (`"trainboard"`), puis démarre soit directement
+   * le portail captif (`enterPortalOnly`) si aucun SSID n'est configuré, soit une connexion STA
+   * (`startConnect`) en parallèle de l'AP permanent.
+   */
   void begin() {
     Preferences prefs;
     prefs.begin("trainboard", true);
@@ -1573,29 +1693,43 @@ namespace WifiManager {
     }
   }
 
+  /** @brief Retourne `true` si la machine d'états est en `CONNECTED` et la couche Wi-Fi associée. */
   bool isConnected() {
     return currentState == State::CONNECTED && WiFi.status() == WL_CONNECTED;
   }
 
+  /** @brief Retourne `true` si le serveur Web a traité une requête dans les `WEB_ACTIVE_WINDOW_MS` dernières ms. */
   bool isWebActive() {
     return (lastWebActivityMs != 0) && (millis() - lastWebActivityMs < WEB_ACTIVE_WINDOW_MS);
   }
 
+  /** @brief Retourne l'état courant de la machine d'états Wi-Fi. */
   State state() {
     return currentState;
   }
 
+  /** @brief Pompe les requêtes DNS (portail captif) et HTTP du serveur Web (non bloqué par `search.ch`). */
   void handleWeb() {
     if (dns)    dns->processNextRequest();
     if (server) server->handleClient();
   }
 
+  /**
+   * @brief Exécute un pas de la machine d'états Wi-Fi STA (appelé périodiquement par `taskCore0Network`).
+   *
+   * - `CONNECTING` : valide l'association, publie `trainboard.local` via mDNS (`MDNS.begin`),
+   *   ou bascule sur `PORTAL_ACTIVE` après `CONNECT_TIMEOUT_MS` (15 s).
+   * - `CONNECTED` : surveille la liaison et relance `WiFi.reconnect()` toutes les 30 s en cas de perte.
+   * - `PORTAL_ACTIVE` : retente silencieusement la connexion STA toutes les 60 s si un SSID existe
+   *   et qu'aucun utilisateur n'interagit avec le portail ni ne scanne.
+   */
   void loop() {
     uint32_t now = millis();
     switch (currentState) {
       case State::CONNECTING:
         if (WiFi.status() == WL_CONNECTED) {
           currentState = State::CONNECTED;
+          // Démarre le répondeur mDNS une seule fois pour l'accès http://trainboard.local
           if (!mdnsStarted) {
             MDNS.end();
             if (MDNS.begin("trainboard")) {
@@ -1638,6 +1772,7 @@ namespace WifiManager {
     }
   }
 
+  /** @brief Persiste les identifiants Wi-Fi STA dans la partition NVS (namespace `"trainboard"`). */
   void saveCredentials(const char* newSsid, const char* newPass) {
     Preferences prefs;
     prefs.begin("trainboard", false);

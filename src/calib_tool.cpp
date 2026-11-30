@@ -1,3 +1,18 @@
+/**
+ * @file calib_tool.cpp
+ * @brief Moteur de calibration matérielle et passerelle « TrainBoard Studio » (USB & HTTP).
+ *
+ * Ce module peut fonctionner selon deux modes :
+ *  1. Mode exclusif (`CalibTool::run()`, déclenché en maintenant `Nav2` au boot) :
+ *     - Navigation LED par LED via l'encodeur sur les 4 bus WS2812B.
+ *     - Taggage des gares et tronçons, « armement » de lignes (résolution amont/aval
+ *       au fil du parcours), export CSV pour régénérer `stations.cpp`, et serveur HTTP local.
+ *  2. Mode arrière-plan (`CalibTool::beginBackground()` / `pollBackground()`, actif en normal) :
+ *     - Écoute en continu le port série USB (WebSerial depuis `tools/calib_web/index.html`)
+ *       avec allocation paresseuse des tables RAM pour ne pas gaspiller de heap en usage normal.
+ *     - Dès qu'une commande de preview LED/palette est reçue, met le rendu normal en pause
+ *       via `SharedState::setCalibOverride(true)` jusqu'à action physique de l'utilisateur.
+ */
 #include "calib_tool.h"
 #include "led_driver.h"
 #include "display_driver.h"
@@ -13,11 +28,12 @@
 #include <stdlib.h>
 
 namespace {
+  /// Entrée de calibration représentant une gare positionnée sur une LED (bus, index).
   struct CalibGareEntry {
-    bool used;
-    char code[5];
-    char apiName[32];
-    bool pivot;
+    bool used;          ///< true si cette LED est assignée à une gare
+    char code[5];       ///< Code 4 caractères (ex. "LAUS")
+    char apiName[32];   ///< Nom officiel utilisé pour les requêtes API
+    bool pivot;         ///< true si la gare fait partie des pivots interrogés en LIVE
   };
 
   // amont/aval ne peuvent PAS etre deduits de l'ordre des index sur le bus :
@@ -1062,6 +1078,7 @@ namespace {
 }
 
 namespace CalibTool {
+  /// Initialise le mode calibration exclusif (tables, LEDs, encodeur, afficheur "CAL " et serveur HTTP).
   void begin() {
     SharedState::begin();
     loadFromCompiledStations();
@@ -1086,7 +1103,9 @@ namespace CalibTool {
     refreshPreview();
   }
 
+  /// Boucle du mode calibration exclusif : lit encodeur/boutons, port série USB et requêtes HTTP.
   void loop() {
+    // Décodage quadratique (Gray) de l'encodeur pour parcourir les LEDs (ou les couleurs de test)
     uint8_t curState = ((uint8_t)(digitalRead(PIN_ENCODER_A) ? 1 : 0) << 1) |
                        (uint8_t)(digitalRead(PIN_ENCODER_B) ? 1 : 0);
     if (curState != lastEncStateCalib) {
@@ -1117,6 +1136,7 @@ namespace CalibTool {
       }
     }
 
+    // Bouton encodeur : clic court = bus suivant (0..3) ; appui long = bascule mode "tout allumé"
     bool encRead = (digitalRead(PIN_ENCODER_BTN) == LOW);
     if (encRead && !encBtnDown) {
       encBtnDown = true; encBtnDownAt = millis(); encBtnLongFired = false;
@@ -1133,6 +1153,7 @@ namespace CalibTool {
       }
     }
 
+    // Bouton Nav2 : clic court = couleur test suivante ; appui long = export CSV sur USB
     bool navRead = (digitalRead(PIN_BTN_NAV2) == LOW);
     if (navRead && !navBtnDown) {
       navBtnDown = true; navBtnDownAt = millis(); navBtnLongFired = false;
@@ -1154,11 +1175,13 @@ namespace CalibTool {
     if (calibServer) calibServer->handleClient();
   }
 
+  /// Point d'entrée bloquant du mode calibration exclusif (ne rend jamais la main).
   void run() {
     begin();
     while (true) loop();
   }
 
+  /// Prépare l'écoute Studio en arrière-plan (mode normal) sans allouer les tables RAM.
   void beginBackground() {
     // Allocation paresseuse : ne réserve pas les tables de calibration en RAM
     // tant qu'une commande de cartographie n'est pas réellement envoyée en USB.
@@ -1166,6 +1189,7 @@ namespace CalibTool {
     reviewCode[0] = '\0';
   }
 
+  /// Traite les commandes WebSerial arrivant sur USB depuis TrainBoard Studio en mode normal.
   void pollBackground() {
     pollSerial();
   }

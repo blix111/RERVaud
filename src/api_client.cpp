@@ -1,3 +1,19 @@
+/**
+ * @file api_client.cpp
+ * @brief Client HTTP direct vers l'API `search.ch` et décodeur de courses temps réel RER Vaud.
+ *
+ * Rôle dans l'architecture (exécuté sur Core 0 dans `taskCore0Network`) :
+ * 1. Construit une requête HTTP 1.0 directe vers `http://search.ch/timetable/api/stationboard.json`
+ *    avec lookback temporel adaptatif (12 min sur les grands nœuds très fréquentés, 35 min sur
+ *    les branches rurales aux longs intervalles entre gares PCB).
+ * 2. Lit et filtre le flux JSON en streaming via `BufferedClientReader` (tampon 1 Ko) et
+ *    `buildStationboardFilter()` (ArduinoJson `DeserializationOption::Filter`), afin de tenir
+ *    confortablement dans la RAM interne de l'ESP32-S3 (0 PSRAM) avec une latence minimale.
+ * 3. Identifie strictement les lignes RER Vaud (`R1..R13`, `RE33`, `S5..S52`), mappe chaque arrêt
+ *    de `subsequent_stops[]` sur les 29 gares du PCB (`GARES[]`), agrège le retard maximal des
+ *    haltes intermédiaires hors-PCB (`segMaxDelay`), puis garantit des horaires strictement
+ *    croissants pour une interpolation fiable sur les LEDs.
+ */
 #include "api_client.h"
 #include "json_filter.h"
 #include "colors.h"
@@ -12,13 +28,22 @@
 #include <strings.h>
 
 namespace {
-  // Client HTTP direct (transport.opendata.ch sert l'API publique en HTTP 200 sans
-  // redirection : ~6x plus rapide que TLS, +50 Ko de heap libre et évite les blocages
-  // mbedTLS/NetworkClientSecure d'Arduino-ESP32 3.1.1).
+  // Client HTTP direct : search.ch sert l'API publique en HTTP 200 sans redirection TLS,
+  // ce qui est ~6x plus rapide que HTTPS, libère ~50 Ko de heap interne et évite les
+  // blocages mbedTLS/NetworkClientSecure d'Arduino-ESP32 3.1.1.
   WiFiClient tcpClient;
   HTTPClient http;
 
-  // "2026-11-30 15:28:00" ou "2026-11-30T15:28:00+0100" -> epoch (heure locale CET/CEST via mktime)
+  /**
+   * @brief Convertit un horodatage texte `search.ch` en timestamp Unix (secondes).
+   *
+   * Accepte les formats `"2026-11-30 15:28:00"` (search.ch) ou `"2026-11-30T15:28:00+0100"`.
+   * Utilise `mktime()` avec `tm_isdst = -1` pour interpréter l'heure dans le fuseau local
+   * suisse (CET/CEST configuré par `NtpTime`).
+   *
+   * @param s Chaîne horaire issue du JSON.
+   * @return Timestamp Unix en secondes, ou `0` si la chaîne est vide ou invalide.
+   */
   uint32_t parseIso(const char* s) {
     if (!s || !s[0]) return 0;
     int Y, M, D, h, m, sec;
@@ -26,12 +51,21 @@ namespace {
     struct tm t = {};
     t.tm_year = Y - 1900; t.tm_mon = M - 1; t.tm_mday = D;
     t.tm_hour = h; t.tm_min = m; t.tm_sec = sec;
-    t.tm_isdst = -1;
+    t.tm_isdst = -1; // Laisse la libc déterminer automatiquement heure d'été / d'hiver
     time_t ep = mktime(&t);
     return (ep > 0) ? (uint32_t)ep : 0;
   }
 
-  // Parse un champ de retard search.ch ("+0", "+35", "-1", "X" = supprimé)
+  /**
+   * @brief Décode un champ de retard renvoyé par `search.ch` (`dep_delay` / `arr_delay`).
+   *
+   * `search.ch` encode les retards sous forme de chaînes : `"+0"`, `"+5"`, `"-1"`, ou `"X"`
+   * lorsque la course / l'arrêt est supprimé.
+   *
+   * @param s            Chaîne de retard brute (peut être `nullptr`).
+   * @param outCancelled Optionnel : mis à `true` si la chaîne commence par `'X'` / `'x'`.
+   * @return Retard entier en minutes (`0` si nul, absent ou supprimé).
+   */
   int16_t parseDelayStr(const char* s, bool* outCancelled) {
     if (!s || !s[0]) return 0;
     if (s[0] == 'X' || s[0] == 'x') {
@@ -41,6 +75,15 @@ namespace {
     return (int16_t)atoi(s);
   }
 
+  /**
+   * @brief Convertit un code de ligne textuel (ex. `"R 1"`, `"RE33"`, `"S40"`) en indice `LigneId`.
+   *
+   * Supprime les espaces éventuels, compare de façon insensible à la casse avec `LIGNE_NOMS[]`,
+   * et gère la compatibilité avec les anciens codes S1..S9 renommés en R1..R9 sur le RER Vaud.
+   *
+   * @param code Chaîne représentant la ligne.
+   * @return Indice `0..LigneId::COUNT-1`, ou `0xFF` si la ligne n'appartient pas au RER Vaud.
+   */
   uint8_t ligneFromCode(const char* code) {
     if (!code || !code[0]) return 0xFF;
     char clean[12];
@@ -52,7 +95,7 @@ namespace {
     for (uint8_t i = 0; i < (uint8_t)LigneId::COUNT; i++) {
       if (strcasecmp(clean, LIGNE_NOMS[i]) == 0) return i;
     }
-    // Alias historiques S1..S9 -> R1..R9
+    // Alias historiques S1..S9 -> R1..R9 (compatibilité horaire CFF)
     if ((clean[0] == 'S' || clean[0] == 's') && clean[1] >= '1' && clean[1] <= '9' && clean[2] == '\0') {
       char rCode[3] = { 'R', clean[1], '\0' };
       for (uint8_t i = 0; i < (uint8_t)LigneId::COUNT; i++) {
@@ -62,9 +105,18 @@ namespace {
     return 0xFF;
   }
 
-  // Résolution stricte du code de ligne RER Vaud :
-  // aucun fallback générique ("R" -> R1 ou "RE" -> RE33), pour ne jamais classer
-  // Nyon-St-Cergue, Morges-Bière, Vevey-Blonay, Fribourg-Thun ou des RE hors-réseau.
+  /**
+   * @brief Résolution stricte du code de ligne RER Vaud à partir des champs `*G` (catégorie) et `*L` (numéro).
+   *
+   * Teste dans l'ordre la concaténation `cat+num` (ex. `"R"+"1"` -> `"R1"`), puis `cat` seul,
+   * puis `num` seul. Aucun fallback générique (`"R"` -> R1 ou `"RE"` -> RE33) n'est appliqué,
+   * pour ne jamais classer par erreur des trains hors-réseau (Nyon–St-Cergue, Morges–Bière,
+   * Vevey–Blonay, Fribourg–Thoune ou RE d'autres cantons).
+   *
+   * @param cat Catégorie CFF (`*G`).
+   * @param num Numéro de ligne (`*L`).
+   * @return Indice `LigneId`, ou `0xFF` si non reconnu.
+   */
   uint8_t resolveLine(const char* cat, const char* num) {
     if (!cat) cat = "";
     if (!num) num = "";
@@ -83,7 +135,12 @@ namespace {
     return 0xFF;
   }
 
-  // Vérifie que la gare `gareIdx` appartient bien au tracé de la ligne `lg` (via TRONCONS[])
+  /**
+   * @brief Vérifie topologiquement que la gare `gareIdx` appartient bien au tracé de la ligne `lg`.
+   *
+   * Parcourt la table physique `TRONCONS[]` pour rejeter toute homonymie de code de ligne
+   * (par exemple un S5 bernois ou un R étranger passant par une gare non desservie par cette ligne).
+   */
   bool isGareOnLine(uint8_t lg, uint8_t gareIdx) {
     for (uint8_t t = 0; t < NB_TRONCONS; t++) {
       const Troncon& tr = TRONCONS[t];
@@ -97,8 +154,14 @@ namespace {
     return false;
   }
 
-  // Correspondance exacte d'un nom de gare CFF issu de passList vers l'index dans GARES[] (0..28)
-  // Retourne -1 pour toute halte intermédiaire absente du PCB (ex. Pully, Lutry, Coppet, Genève...).
+  /**
+   * @brief Associe un nom officiel de gare issu de `search.ch` (`subsequent_stops[].name`) à son indice `GARES[]` (0..28).
+   *
+   * Gère les variantes orthographiques et bilingues CFF (ex. `"Fribourg/Freiburg"`, `"Murten/Morat"`,
+   * `"Palézieux"`, `"Neuchâtel"`, `"Renens VD"`, `"Bern"` -> gare virtuelle `28` HORS).
+   * Retourne `-1` pour toute halte intermédiaire absente du PCB (Pully, Lutry, Coppet, Genève, etc.),
+   * dont le retard sera néanmoins capturé dans `segMaxDelay`.
+   */
   int matchPassStationToGareIdx(const char* stName) {
     if (!stName || !stName[0]) return -1;
     size_t len = strlen(stName);
@@ -134,13 +197,21 @@ namespace {
     if (strcasecmp(stName, "Bern") == 0) return 28; // HORS (bout de ligne S5/S52 côté Berne)
     return -1;
   }
-  // Lecteur tamponné (1 Ko) pour WiFiClientSecure :
-  // évite 150 000 appels virtuels read() octet par octet dans deserializeJson(),
-  // accélérant le parsing streaming HTTPS d'un facteur ~10x sur ESP32-S3.
+
+  /**
+   * @brief Adaptateur lecteur tamponné (1 Ko) sur `WiFiClient` pour `ArduinoJson::deserializeJson()`.
+   *
+   * Par défaut, `ArduinoJson` lit un `Stream` octet par octet en appelant `client.read()`, ce qui
+   * déclenche des dizaines de milliers d'appels virtuels et de verrouillages lwIP pour une seule
+   * réponse `search.ch`. En lisant le socket TCP par blocs allant jusqu'à 1024 octets dans `buf_[]`,
+   * cette classe accélère le parsing streaming HTTP d'un facteur ~10x sur ESP32-S3 tout en gardant
+   * une empreinte pile négligeable (1 Ko).
+   */
   class BufferedClientReader {
   public:
     explicit BufferedClientReader(WiFiClient& c) : client_(c), pos_(0), len_(0) {}
 
+    /// Lit un octet depuis le tampon interne (recharge le tampon depuis TCP si épuisé ; `-1` en fin de flux).
     int read() {
       if (pos_ >= len_) {
         if (!refill()) return -1;
@@ -148,6 +219,7 @@ namespace {
       return buf_[pos_++];
     }
 
+    /// Lit jusqu'à `n` octets consécutifs (méthode attendue par le concept CustomReader d'ArduinoJson).
     size_t readBytes(char* dst, size_t n) {
       size_t total = 0;
       while (total < n) {
@@ -164,6 +236,7 @@ namespace {
     }
 
   private:
+    /// Recharge `buf_[]` depuis `WiFiClient` avec attente non-bloquante (`delay(1)`) jusqu'à 8 s de timeout.
     bool refill() {
       pos_ = 0;
       len_ = 0;
@@ -178,22 +251,33 @@ namespace {
             return true;
           }
         } else if (!client_.connected()) {
-          return false;
+          return false; // Fin normale du flux HTTP 1.0 (connexion fermée par le serveur)
         } else {
-          delay(1);
+          delay(1); // Laisse tourner le scheduler FreeRTOS en attendant les prochains paquets TCP
         }
       }
       return false;
     }
 
     WiFiClient& client_;
-    uint8_t buf_[1024];
-    size_t pos_;
-    size_t len_;
+    uint8_t buf_[1024]; ///< Tampon de lecture bloc 1 Ko (sur pile de taskCore0Network)
+    size_t pos_;        ///< Curseur de lecture courant dans `buf_`
+    size_t len_;        ///< Nombre d'octets valides actuellement présents dans `buf_`
   };
 }
 
 namespace ApiClient {
+  /**
+   * @brief Interroge `http://search.ch/timetable/api/stationboard.json` pour une gare pivot
+   *        et produit un tableau de courses `LiveTrip` exploitables par `ModeLive`.
+   *
+   * Étapes clés :
+   * 1. Encodage URL minimal du nom de gare et calcul du lookback temporel adaptatif (12 min / 35 min).
+   * 2. Requête HTTP 1.0 sans réutilisation de socket (`useHTTP10(true)` évite le chunked transfer encoding).
+   * 3. Décodage JSON filtré en streaming via `BufferedClientReader` + `buildStationboardFilter()`.
+   * 4. Filtrage RER Vaud, mappage des arrêts PCB, propagation des retards intermédiaires (`segMaxDelay`)
+   *    et lissage monotone croissant des timestamps le long de chaque course.
+   */
   bool fetchStationTrips(const char* stationApiName,
                          LiveTrip out[], uint8_t maxOut, uint8_t* outCount) {
     *outCount = 0;
@@ -203,7 +287,7 @@ namespace ApiClient {
     tcpClient.stop();
     tcpClient.setTimeout(8000);
 
-    // Encodage minimal du nom de gare (espaces)
+    // 1) Encodage URL minimal du nom de gare (remplacement des espaces par %20)
     char station[64];
     size_t k = 0;
     for (const char* p = stationApiName; *p && k < sizeof(station) - 4; p++) {
@@ -212,9 +296,11 @@ namespace ApiClient {
     }
     station[k] = '\0';
 
-    // Lookback adaptatif : 12 min dans les grands nœuds chargés (Lausanne, Renens, Morges, Vevey,
-    // Nyon, Fribourg, Neuchâtel) pour que `limit` ne coupe pas avant `now` ; 35 min ailleurs
-    // pour couvrir les longs tronçons sans arrêt PCB (Le Brassus-Vallorbe, Vallorbe-Renens, Yverdon-Renens...).
+    // 2) Lookback temporel adaptatif :
+    //    - 12 min dans les grands nœuds chargés (Lausanne, Renens, Morges, Vevey, Nyon, Fribourg, Neuchâtel)
+    //      afin que la limite `limit` (16..24 départs) couvre toujours l'instant présent `now`.
+    //    - 35 min sur les gares moins denses pour capter les trains déjà partis depuis longtemps
+    //      sur les longs tronçons sans arrêt PCB (Le Brassus–Vallorbe, Vallorbe–Renens, Yverdon–Renens…).
     uint8_t limit = g_settings.apiLimit ? g_settings.apiLimit : 22;
     if (limit < 16) limit = 16;
     if (limit > 24) limit = 24;
@@ -236,6 +322,7 @@ namespace ApiClient {
     snprintf(timeStr, sizeof(timeStr), "%02d%%3A%02d",
              tmLb.tm_hour, tmLb.tm_min);
 
+    // 3) Construction de l'URL complète search.ch (trains uniquement, avec retards et arrêts suivants)
     char url[512];
     snprintf(url, sizeof(url),
              "http://search.ch/timetable/api/stationboard.json?stop=%s&limit=%u"
@@ -243,11 +330,13 @@ namespace ApiClient {
              "&show_delays=1&show_subsequent_stops=1&transportation_types=train",
              station, (unsigned)limit, dateStr, timeStr);
 
+    // Version raccourcie conservée pour l'affichage diagnostic dans l'onglet Avancé du portail Web
     char shortUrl[180];
     snprintf(shortUrl, sizeof(shortUrl),
              "http://search.ch/timetable/api/stationboard.json?stop=%s&limit=%u&date=%s&time=%s",
              station, (unsigned)limit, dateStr, timeStr);
 
+    // HTTP/1.0 sans keep-alive : force une réponse brute (non-chunked) directement lisible par ArduinoJson
     http.setReuse(false);
     http.useHTTP10(true);
     http.setConnectTimeout(5000);
@@ -270,6 +359,7 @@ namespace ApiClient {
       return false;
     }
 
+    // 4) Désérialisation JSON filtrée en streaming via le lecteur tamponné 1 Ko
     JsonDocument filter = buildStationboardFilter();
     JsonDocument doc;
     BufferedClientReader reader(http.getStream());
@@ -285,6 +375,7 @@ namespace ApiClient {
       return false;
     }
 
+    // 5) Extraction des courses RER Vaud depuis `doc["connections"]`
     int polledGareIdx = matchPassStationToGareIdx(stationApiName);
     uint8_t n = 0;
     for (JsonObject e : doc["connections"].as<JsonArray>()) {
@@ -296,16 +387,19 @@ namespace ApiClient {
       const char* line = e["line"] | "";
       const char* to   = e["terminal"]["name"] | "";
 
+      // Résolution stricte de la ligne : priorité à (*G + *L), puis secours sur `line`
       uint8_t lg = resolveLine(cat, num);
       if (lg == 0xFF && line[0]) lg = ligneFromCode(line);
-      if (lg == 0xFF) continue;
+      if (lg == 0xFF) continue; // Ignore IC, IR, TGV ou lignes hors RER Vaud
 
+      // Double sécurité topologique : la gare interrogée doit exister sur le tracé PCB de la ligne
       if (polledGareIdx >= 0 && !isGareOnLine(lg, (uint8_t)polledGareIdx)) continue;
 
       LiveTrip& tr = out[n];
       memset(&tr, 0, sizeof(tr));
       tr.ligne = lg;
       tr.cancelled = false;
+      // Utilise le n° de course unique (*Z) pour permettre la fusion multi-gares dans mergeTrip()
       if (zNum[0]) {
         strlcpy(tr.tripName, zNum, sizeof(tr.tripName));
       } else {
@@ -313,6 +407,7 @@ namespace ApiClient {
       }
       strlcpy(tr.destination, to, sizeof(tr.destination));
 
+      // Premier arrêt : la gare actuellement interrogée (horaire réel = théorique + retard)
       bool rootCancelled = false;
       int16_t depD0 = parseDelayStr(e["dep_delay"] | (const char*)nullptr, &rootCancelled);
       int16_t arrD0 = parseDelayStr(e["arr_delay"] | (const char*)nullptr, &rootCancelled);
@@ -324,10 +419,13 @@ namespace ApiClient {
         TripStop& st0 = tr.stops[tr.nbStops++];
         st0.gareIdx   = (uint8_t)polledGareIdx;
         st0.delayMin  = baseDelay;
-        st0.arrival   = 0;
+        st0.arrival   = 0; // Inconnu à la racine : sera préservé lors de mergeTrip() si déjà connu
         st0.departure = (uint32_t)((int64_t)rawDep0 + (int64_t)baseDelay * 60);
       }
 
+      // 6) Parcours de tous les arrêts suivants (`subsequent_stops`) :
+      //    conserve uniquement les gares du PCB, mais propage le retard maximal (`segMaxDelay`)
+      //    constaté sur les haltes intermédiaires hors-PCB traversées entre deux gares PCB.
       JsonArray subStops = e["subsequent_stops"].as<JsonArray>();
       if (!subStops.isNull() && subStops.size() > 0) {
         int16_t segMaxDelay = 0; // conserve le retard des haltes intermédiaires hors-PCB
@@ -345,21 +443,25 @@ namespace ApiClient {
           const char* stName = p["name"] | "";
           int gIdx = matchPassStationToGareIdx(stName);
           if (gIdx < 0 || !isGareOnLine(lg, (uint8_t)gIdx)) {
+            // Halte intermédiaire absente du PCB : on mémorise son retard pour le reporter sur la gare suivante
             if (d > segMaxDelay) segMaxDelay = d;
             continue;
           }
 
-          // Évite les doublons consécutifs sur la même gare
+          // Évite les doublons consécutifs sur la même gare (ex. arrêt racine répété en tête de subsequent_stops)
           if (tr.nbStops > 0 && tr.stops[tr.nbStops - 1].gareIdx == (uint8_t)gIdx) {
             if (d > tr.stops[tr.nbStops - 1].delayMin) tr.stops[tr.nbStops - 1].delayMin = d;
             continue;
           }
 
+          // Horaires réels estimés = horaires théoriques + retard (en secondes)
           uint32_t arr = (rawArrEp > 0) ? (uint32_t)((int64_t)rawArrEp + (int64_t)arrD * 60) : 0;
           uint32_t dep = (rawDepEp > 0) ? (uint32_t)((int64_t)rawDepEp + (int64_t)depD * 60) : 0;
+          // Écarte un horaire d'arrivée incohérent (stationnement > 15 min ou arrivée après départ > 2 min)
           if (arr > 0 && dep > 0 && (dep > arr + 900 || arr > dep + 120)) arr = 0;
           if (arr == 0 && dep == 0) continue;
 
+          // Le retard retenu pour cet arrêt est le max entre son retard propre et celui accumulé sur le tronçon
           int16_t effDelay = (d > segMaxDelay) ? d : segMaxDelay;
           segMaxDelay = 0;
 
@@ -373,8 +475,10 @@ namespace ApiClient {
 
       if (tr.nbStops == 0) continue;
 
-      // Garantit des horaires strictement croissants le long de la passList
-      // (évite qu'un train disparaisse si un retard sur stA n'est pas encore propagé sur stB).
+      // 7) Passe de cohérence temporelle : garantit des horaires strictement croissants le long de la course.
+      //    Lorsqu'un retard important vient d'apparaître à la gare `s-1` mais n'a pas encore été propagé
+      //    par l'API sur la gare `s`, on reporte le différentiel de retard sur `s` (sinon `tArrB <= tDepA`
+      //    ferait disparaître temporairement le train pendant son trajet entre les deux gares).
       for (uint8_t s = 1; s < tr.nbStops; s++) {
         uint32_t prevT = tr.stops[s - 1].departure ? tr.stops[s - 1].departure : tr.stops[s - 1].arrival;
         int16_t prevD = tr.stops[s - 1].delayMin;
@@ -385,7 +489,7 @@ namespace ApiClient {
             if (cur.departure > 0) cur.departure += (uint32_t)(prevD - cur.delayMin) * 60;
             cur.delayMin = prevD;
           }
-          if (cur.arrival <= prevT) cur.arrival = prevT + 60;
+          if (cur.arrival <= prevT) cur.arrival = prevT + 60; // Minimum 1 min de trajet entre deux gares
         }
         if (cur.departure > 0 && cur.arrival > 0 && cur.departure < cur.arrival) {
           cur.departure = cur.arrival;
@@ -395,6 +499,7 @@ namespace ApiClient {
         }
       }
 
+      // Bornes temporelles globales de la course (accélèrent le pré-filtrage dans ModeLive et purgeExpiredTrips)
       const TripStop& first = tr.stops[0];
       const TripStop& last  = tr.stops[tr.nbStops - 1];
       tr.firstTime = (first.arrival > 0) ? first.arrival : first.departure;
