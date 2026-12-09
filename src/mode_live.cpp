@@ -136,8 +136,7 @@ namespace {
     { (uint8_t)LigneId::RE33, {6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18}, 13 },
     { (uint8_t)LigneId::S5,   {25, 24, 23, 28}, 4 },
     { (uint8_t)LigneId::S5,   {20, 19, 23, 28}, 4 },
-    { (uint8_t)LigneId::S30,  {27, 22, 21}, 3 },
-    { (uint8_t)LigneId::S30,  {27, 5}, 2 },
+    { (uint8_t)LigneId::S30,  {27, 22, 21, 5}, 4 },
     { (uint8_t)LigneId::S40,  {12, 2, 3, 4, 5}, 5 },
     { (uint8_t)LigneId::S41,  {12, 2, 3, 4, 5}, 5 },
     { (uint8_t)LigneId::S52,  {21, 20, 19, 23, 28}, 5 },
@@ -421,7 +420,7 @@ namespace {
               uint32_t elapsed  = (now > startT) ? (now - startT) : 0;
               uint8_t ledIdx = (totalDur > 0) ? (uint8_t)((elapsed * nbLeds) / totalDur) : 0;
               if (ledIdx >= nbLeds) ledIdx = nbLeds - 1;
-              int16_t segDelay = (stA.delayMin > stB.delayMin) ? stA.delayMin : stB.delayMin;
+              int16_t segDelay = (elapsed < totalDur / 2) ? stA.delayMin : stB.delayMin;
               addActiveTrainLed(pathLeds[ledIdx], tr.ligne, segDelay, tr.cancelled,
                                 stA.gareIdx, stB.gareIdx, tr.destination);
             }

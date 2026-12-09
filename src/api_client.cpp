@@ -296,23 +296,30 @@ namespace ApiClient {
     }
     station[k] = '\0';
 
-    // 2) Lookback temporel adaptatif :
-    //    - 12 min dans les grands nœuds chargés (Lausanne, Renens, Morges, Vevey, Nyon, Fribourg, Neuchâtel)
-    //      afin que la limite `limit` (16..24 départs) couvre toujours l'instant présent `now`.
-    //    - 35 min sur les gares moins denses pour capter les trains déjà partis depuis longtemps
-    //      sur les longs tronçons sans arrêt PCB (Le Brassus–Vallorbe, Vallorbe–Renens, Yverdon–Renens…).
+    // 2) Lookback temporel adaptatif selon la densité de la gare et la durée des tronçons :
+    //    - 12 min à Lausanne (nœud le plus chargé, garantit que `limit` couvre toujours `now`).
+    //    - 18 min sur les grands hubs intermédiaires (Renens, Morges, Vevey, Nyon).
+    //    - 25 min à Fribourg (couvre le trajet Fribourg->Romont ~22 min pour S40/S41).
+    //    - 65 min à Le Brassus / Vallorbe (1-2 trains/h, couvre tout le trajet Le Brassus->Renens ~57 min).
+    //    - 35 min ailleurs (y compris Neuchâtel, couvrant Neuchâtel->Yverdon ~32 min pour R13).
     uint8_t limit = g_settings.apiLimit ? g_settings.apiLimit : 22;
     if (limit < 16) limit = 16;
     if (limit > 24) limit = 24;
 
-    bool isBusyHub = (strcasestr(stationApiName, "Lausanne") != nullptr) ||
-                     (strcasestr(stationApiName, "Renens") != nullptr) ||
-                     (strcasestr(stationApiName, "Morges") != nullptr) ||
-                     (strcasestr(stationApiName, "Vevey") != nullptr) ||
-                     (strcasestr(stationApiName, "Nyon") != nullptr) ||
-                     (strcasestr(stationApiName, "Fribourg") != nullptr) ||
-                     (strcasestr(stationApiName, "Neuch") != nullptr);
-    int lookbackMin = isBusyHub ? 12 : 35;
+    int lookbackMin = 35;
+    if (strcasestr(stationApiName, "Lausanne") != nullptr) {
+      lookbackMin = 12;
+    } else if (strcasestr(stationApiName, "Renens") != nullptr ||
+               strcasestr(stationApiName, "Morges") != nullptr ||
+               strcasestr(stationApiName, "Vevey") != nullptr ||
+               strcasestr(stationApiName, "Nyon") != nullptr) {
+      lookbackMin = 18;
+    } else if (strcasestr(stationApiName, "Fribourg") != nullptr) {
+      lookbackMin = 25;
+    } else if (strcasestr(stationApiName, "Brassus") != nullptr ||
+               strcasestr(stationApiName, "Vallorbe") != nullptr) {
+      lookbackMin = 65;
+    }
     time_t lookback = time(nullptr) - lookbackMin * 60;
     struct tm tmLb;
     localtime_r(&lookback, &tmLb);
@@ -390,6 +397,21 @@ namespace ApiClient {
       // Résolution stricte de la ligne : priorité à (*G + *L), puis secours sur `line`
       uint8_t lg = resolveLine(cat, num);
       if (lg == 0xFF && line[0]) lg = ligneFromCode(line);
+      // Secours ciblé R13 : sur search.ch certains régionaux Yverdon <-> Neuchâtel arrivent
+      // avec *G="R" et *L="" ; on ne les classe en R13 que si le trajet relie bien YVER(27) et NEUC(25).
+      if (lg == 0xFF && strcasecmp(cat, "R") == 0 && !num[0] &&
+          (polledGareIdx == 25 || polledGareIdx == 27)) {
+        int otherIdx = (polledGareIdx == 25) ? 27 : 25;
+        JsonArray probeStops = e["subsequent_stops"].as<JsonArray>();
+        if (!probeStops.isNull()) {
+          for (JsonObject ps : probeStops) {
+            if (matchPassStationToGareIdx(ps["name"] | "") == otherIdx) {
+              lg = (uint8_t)LigneId::R13;
+              break;
+            }
+          }
+        }
+      }
       if (lg == 0xFF) continue; // Ignore IC, IR, TGV ou lignes hors RER Vaud
 
       // Double sécurité topologique : la gare interrogée doit exister sur le tracé PCB de la ligne
@@ -407,11 +429,17 @@ namespace ApiClient {
       }
       strlcpy(tr.destination, to, sizeof(tr.destination));
 
-      // Premier arrêt : la gare actuellement interrogée (horaire réel = théorique + retard)
+      // Premier arrêt : la gare actuellement interrogée (horaire réel = théorique + retard).
+      // Si `dep_delay` est fourni (même "+0"), on l'utilise directement sans retomber sur `arr_delay`
+      // (un train arrivé à +2 mais reparti à +0 est à l'heure au départ).
       bool rootCancelled = false;
-      int16_t depD0 = parseDelayStr(e["dep_delay"] | (const char*)nullptr, &rootCancelled);
-      int16_t arrD0 = parseDelayStr(e["arr_delay"] | (const char*)nullptr, &rootCancelled);
-      int16_t baseDelay = (depD0 != 0) ? depD0 : arrD0;
+      const char* depDelayStr0 = e["dep_delay"] | (const char*)nullptr;
+      const char* arrDelayStr0 = e["arr_delay"] | (const char*)nullptr;
+      bool hasDepDelay0 = (depDelayStr0 && depDelayStr0[0] != '\0');
+      int16_t depD0 = parseDelayStr(depDelayStr0, &rootCancelled);
+      int16_t arrD0 = parseDelayStr(arrDelayStr0, &rootCancelled);
+      int16_t rawBaseDelay = hasDepDelay0 ? depD0 : arrD0;
+      int16_t baseDelay = (rawBaseDelay > 0) ? rawBaseDelay : 0;
       if (rootCancelled) tr.cancelled = true;
 
       uint32_t rawDep0 = parseIso(e["time"] | (const char*)nullptr);
@@ -420,31 +448,34 @@ namespace ApiClient {
         st0.gareIdx   = (uint8_t)polledGareIdx;
         st0.delayMin  = baseDelay;
         st0.arrival   = 0; // Inconnu à la racine : sera préservé lors de mergeTrip() si déjà connu
-        st0.departure = (uint32_t)((int64_t)rawDep0 + (int64_t)baseDelay * 60);
+        st0.departure = (uint32_t)((int64_t)rawDep0 + (int64_t)rawBaseDelay * 60);
       }
 
       // 6) Parcours de tous les arrêts suivants (`subsequent_stops`) :
-      //    conserve uniquement les gares du PCB, mais propage le retard maximal (`segMaxDelay`)
-      //    constaté sur les haltes intermédiaires hors-PCB traversées entre deux gares PCB.
+      //    conserve uniquement les gares du PCB avec leur retard réel propre (sans polluer
+      //    la gare suivante avec un retard ponctuel d'une halte intermédiaire rattrapé entre-temps).
       JsonArray subStops = e["subsequent_stops"].as<JsonArray>();
       if (!subStops.isNull() && subStops.size() > 0) {
-        int16_t segMaxDelay = 0; // conserve le retard des haltes intermédiaires hors-PCB
         for (JsonObject p : subStops) {
           if (tr.nbStops >= MAX_TRIP_STOPS) break;
 
           bool stopCanc = false;
-          int16_t arrD = parseDelayStr(p["arr_delay"] | (const char*)nullptr, &stopCanc);
-          int16_t depD = parseDelayStr(p["dep_delay"] | (const char*)nullptr, &stopCanc);
+          const char* pArrDelayStr = p["arr_delay"] | (const char*)nullptr;
+          const char* pDepDelayStr = p["dep_delay"] | (const char*)nullptr;
+          bool hasPDepDelay = (pDepDelayStr && pDepDelayStr[0] != '\0');
+          int16_t arrD = parseDelayStr(pArrDelayStr, &stopCanc);
+          int16_t depD = parseDelayStr(pDepDelayStr, &stopCanc);
           uint32_t rawArrEp = parseIso(p["arr"] | (const char*)nullptr);
           uint32_t rawDepEp = parseIso(p["dep"] | (const char*)nullptr);
 
-          int16_t d = (rawDepEp > 0) ? ((depD > arrD) ? depD : arrD) : arrD;
+          // Pour un arrêt intermédiaire avec départ, on retient le retard au départ s'il est fourni
+          // (un retard d'arrivée rattrapé pendant l'arrêt à quai ne doit pas marquer le train en retard).
+          int16_t d = (rawDepEp > 0) ? (hasPDepDelay ? depD : arrD) : arrD;
+          if (d < 0) d = 0;
 
           const char* stName = p["name"] | "";
           int gIdx = matchPassStationToGareIdx(stName);
           if (gIdx < 0 || !isGareOnLine(lg, (uint8_t)gIdx)) {
-            // Halte intermédiaire absente du PCB : on mémorise son retard pour le reporter sur la gare suivante
-            if (d > segMaxDelay) segMaxDelay = d;
             continue;
           }
 
@@ -461,13 +492,9 @@ namespace ApiClient {
           if (arr > 0 && dep > 0 && (dep > arr + 900 || arr > dep + 120)) arr = 0;
           if (arr == 0 && dep == 0) continue;
 
-          // Le retard retenu pour cet arrêt est le max entre son retard propre et celui accumulé sur le tronçon
-          int16_t effDelay = (d > segMaxDelay) ? d : segMaxDelay;
-          segMaxDelay = 0;
-
           TripStop& st = tr.stops[tr.nbStops++];
           st.gareIdx   = (uint8_t)gIdx;
-          st.delayMin  = effDelay;
+          st.delayMin  = d;
           st.arrival   = arr;
           st.departure = dep;
         }

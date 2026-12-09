@@ -1358,9 +1358,9 @@ const LINE_POLL_PIVOTS = {
   RE33: ["NYON","MORG","LAUS","VEVE","AIGL","STMA"],
   S5:   ["NEUC","AVEN","KERZ"],
   S30:  ["YVER","PAYE","FRIB"],
-  S40:  ["PUID","PALE","FRIB"],
-  S41:  ["PUID","PALE","FRIB"],
-  S52:  ["PAYE","INS","KERZ"]
+  S40:  ["LAUS","PUID","PALE","ROMO","FRIB"],
+  S41:  ["LAUS","PUID","PALE","ROMO","FRIB"],
+  S52:  ["PAYE","AVEN","MORA","INS","KERZ"]
 };
 
 function matchPassStationCodeJs(stName) {
@@ -1476,8 +1476,8 @@ function mergeLiveTripJs(trip) {
 function getTargetedPollGaresJs() {
   const codes = new Set();
   if (activeLiveFilters.size === 0 || activeLiveFilters.size === LINE_CODES.length) {
-    // 13 gares pivots stratégiques couvrant les 14 lignes
-    ["LAUS","RENE","NYON","VEVE","STMA","YVER","VALL","PALE","PAYE","KERZ","NEUC","FRIB","MORG"].forEach(c => codes.add(c));
+    // 15 gares pivots stratégiques couvrant les 14 lignes (y compris Le Brassus et Ins)
+    ["LAUS","RENE","NYON","VEVE","STMA","YVER","VALL","BRAS","PALE","PAYE","KERZ","INS","NEUC","FRIB","MORG"].forEach(c => codes.add(c));
   } else {
     for (const lg of activeLiveFilters) {
       (LINE_POLL_PIVOTS[lg] || []).forEach(c => codes.add(c));

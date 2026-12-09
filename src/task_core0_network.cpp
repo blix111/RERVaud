@@ -48,12 +48,12 @@ namespace {
     };
 
     switch (filterIdx) {
-      case 0: { // TOUS : 23 gares couvrant tous les nœuds + terminus des 14 lignes dans les 2 sens
+      case 0: { // TOUS : 24 gares couvrant tous les nœuds + terminus des 14 lignes dans les 2 sens
         // D'abord les grands nœuds centraux (affichage quasi complet en ~3s au démarrage),
-        // puis les terminus & branches (Bex, Aigle, Montreux, Allaman, Puidoux, Romont, Vallorbe, Le Brassus, Grandson, Morat, Avenches).
+        // puis les terminus & branches (Bex, Aigle, Montreux, Allaman, Puidoux, Romont, Vallorbe, Le Brassus, Grandson, Morat, Avenches, Ins).
         static const uint8_t list[] = {
           12, 11, 13, 10, 6, 27, 3, 21, 5, 25, 23, 18,
-          17, 16, 14, 9, 2, 4, 1, 0, 26, 19, 20
+          17, 16, 14, 9, 2, 4, 1, 0, 26, 19, 20, 24
         };
         return copyList(list, sizeof(list));
       }
@@ -66,7 +66,7 @@ namespace {
         return copyList(list, sizeof(list));
       }
       case 3: { // ALLS : lignes S-Bahn périphériques (S5, S30, S40, S41, S52)
-        static const uint8_t list[] = { 25, 23, 21, 27, 2, 3, 4, 5, 19, 20 };
+        static const uint8_t list[] = { 25, 24, 23, 21, 27, 2, 3, 4, 5, 19, 20 };
         return copyList(list, sizeof(list));
       }
       default: break;
