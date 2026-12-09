@@ -43,7 +43,6 @@ namespace {
 enum class NavLevel : uint8_t {
     LIGNE,          ///< Sélection manuelle d'une ligne (R1..S52)
     GARE,           ///< Inspection des gares appartenant à la ligne sélectionnée
-    ALL_LINES,      ///< Vue réseau complet ("TOUS") : lignes communes alternées toutes les 30 s
     CAROUSEL,       ///< Défilement automatique ("AUTO") de toutes les lignes
     CAROUSEL_TIMER, ///< Édition rapide de la durée d'alternance du carrousel ("T 3S".."T60S")
     SETTINGS        ///< Menu réglages 3 pages (0=Serpentin ms, 1=Boucle, 2=Carrousel s)
@@ -622,77 +621,12 @@ void buildGareList(LigneId id) {
 
 // Boîtes aux lettres atomiques Core 0 (Web) -> Core 1 (`applyWebRequests`)
 std::atomic<int8_t>  g_webReqLigne{-1};     // 0..NB_LIGNES-1 = ligne manuelle
-std::atomic<bool>    g_webReqAllLines{false};
 std::atomic<bool>    g_webReqCarousel{false};
 std::atomic<int8_t>  g_webReqGare{-2};      // -2 = aucun, -1 = toute la ligne, >=0 = index GARES[]
 std::atomic<int8_t>  g_webReqSerpEn{-1};    // -1 = inchangé, 0 = OFF, 1 = ON
 std::atomic<int8_t>  g_webReqSerpLoop{-1};  // -1 = inchangé, 0 = OFF, 1 = ON
 std::atomic<int16_t> g_webReqSerpMs{-1};    // <=0 = inchangé, sinon 15..300 ms/LED
 std::atomic<bool>    g_webReqSerpReplay{false};
-
-// Cache spécifique pour la vue réseau complet ("TOUS") avec alternance 30 s sur lignes communes
-constexpr uint32_t SHARED_LINE_ALT_MS = 30000UL;
-uint32_t g_lastAllLinesSlot   = 0xFFFFFFFF;
-uint32_t g_lastAllLinesBiSlot = 0xFFFFFFFF;
-
-/**
- * @brief Peint l'ensemble du réseau RER Vaud simultanément ("TOUS") :
- *        chaque tronçon ou gare partagé par plusieurs lignes alterne ses couleurs
- *        toutes les 30 secondes (exigence du cahier des charges `Directives_merged`).
- */
-void paintAllLines(uint32_t nowMs) {
-    uint32_t slot30s = nowMs / SHARED_LINE_ALT_MS;
-    uint32_t biPer   = g_ligneAlternationPeriodMs ? g_ligneAlternationPeriodMs : LIGNE_ALTERNATION_PERIOD_MS;
-    uint32_t biSlot  = nowMs / biPer;
-
-    if (!g_forceLedRepaint &&
-        g_lastPaintedLigne == 0xFE &&
-        slot30s == g_lastAllLinesSlot &&
-        biSlot == g_lastAllLinesBiSlot) {
-        return;
-    }
-
-    LedDriver::clearAll();
-
-    // 1) Tronçons (rails SMD) : alternance 30 s sur les segments partagés (`nbLignes > 1`)
-    for (uint8_t t = 0; t < NB_TRONCONS; t++) {
-        const Troncon& tr = TRONCONS[t];
-        if (tr.nbLignes == 0) continue;
-        LigneId lg = tr.lignes[slot30s % tr.nbLignes].ligne;
-        LineColor c = colorForLigne(lg, nowMs);
-        LedDriver::setPixel(tr.led.bus, tr.led.index, c.r, c.g, c.b);
-    }
-
-    // 2) Gares physiques (THT) : collecte les lignes desservant chaque gare, alternance 30 s à 50 %
-    for (uint8_t g = 0; g < NB_GARES; g++) {
-        if (!GARES[g].pivotAPI) continue;
-        uint8_t lines[16];
-        uint8_t nb = 0;
-        for (uint8_t t = 0; t < NB_TRONCONS; t++) {
-            for (uint8_t l = 0; l < TRONCONS[t].nbLignes; l++) {
-                if (TRONCONS[t].lignes[l].idxGareAmont == g ||
-                    TRONCONS[t].lignes[l].idxGareAval  == g) {
-                    uint8_t lg = (uint8_t)TRONCONS[t].lignes[l].ligne;
-                    bool exists = false;
-                    for (uint8_t k = 0; k < nb; k++) {
-                        if (lines[k] == lg) { exists = true; break; }
-                    }
-                    if (!exists && nb < 16) lines[nb++] = lg;
-                }
-            }
-        }
-        if (nb > 0) {
-            LineColor c = colorForLigne((LigneId)lines[slot30s % nb], nowMs);
-            LedDriver::setPixel(GARES[g].led.bus, GARES[g].led.index, c.r / 2, c.g / 2, c.b / 2);
-        }
-    }
-
-    LedDriver::showAll();
-    g_forceLedRepaint    = false;
-    g_lastPaintedLigne   = 0xFE;
-    g_lastAllLinesSlot   = slot30s;
-    g_lastAllLinesBiSlot = biSlot;
-}
 
 /**
  * @brief Affiche brièvement (1,8 s) le retour visuel Serpentin (`"SOFF"` ou `"S 45"` / `"S160"`) sur le 14 segments.
@@ -757,15 +691,6 @@ void applyWebRequests(uint32_t nowMs) {
         }
     }
 
-    if (g_webReqAllLines.exchange(false)) {
-        g_introBannerActive   = false;
-        g_carouselIntroActive = false;
-        g_serpBannerActive    = false;
-        g_level               = NavLevel::ALL_LINES;
-        g_traceFinished       = true;
-        g_forceLedRepaint     = true;
-        invalidateDisplayCache();
-    }
     if (g_webReqCarousel.exchange(false)) {
         g_introBannerActive = false;
         g_serpBannerActive  = false;
@@ -895,15 +820,6 @@ void doRender() {
         }
 
         paintLigne(id, gareIdx, g_blinkState, now);
-
-    } else if (g_level == NavLevel::ALL_LINES) {
-        if (!g_introBannerActive && !g_serpBannerActive) {
-            if (g_lastDisplayedLevel != NavLevel::ALL_LINES) {
-                DisplayDriver::showText("TOUS");
-                g_lastDisplayedLevel = NavLevel::ALL_LINES;
-            }
-        }
-        paintAllLines(now);
 
     } else if (g_level == NavLevel::CAROUSEL) {
         updateCarouselTick(now);
@@ -1037,7 +953,6 @@ uint16_t getSerpentinSpeedMs() {
 void getWebState(WebState& out) {
     NavLevel lvl = (g_level == NavLevel::SETTINGS) ? g_levelBeforeSettings : g_level;
     out.isCarousel       = (lvl == NavLevel::CAROUSEL || lvl == NavLevel::CAROUSEL_TIMER);
-    out.isAllLines       = (lvl == NavLevel::ALL_LINES);
     out.activeLigneIdx   = out.isCarousel ? g_carouselLigneIdx : g_ligneIdx;
     if (lvl == NavLevel::GARE && g_nbGaresOfLigne > 0 && g_gareListIdx < g_nbGaresOfLigne) {
         out.selectedGareIdx = (int8_t)g_garesOfLigne[g_gareListIdx];
@@ -1059,7 +974,6 @@ uint8_t getGaresForLigne(LigneId id, uint8_t out[], uint8_t maxOut) {
 void requestSelectLigne(uint8_t ligneIdx) {
     if (ligneIdx < NB_LIGNES) {
         g_webReqCarousel.store(false);
-        g_webReqAllLines.store(false);
         g_webReqLigne.store((int8_t)ligneIdx);
     }
 }
@@ -1067,15 +981,7 @@ void requestSelectLigne(uint8_t ligneIdx) {
 /** @brief Poste une demande atomique de démarrage du Carrousel `AUTO` depuis le Web. */
 void requestStartCarousel() {
     g_webReqLigne.store(-1);
-    g_webReqAllLines.store(false);
     g_webReqCarousel.store(true);
-}
-
-/** @brief Poste une demande atomique d'activation de la vue réseau complet (`TOUS`, alternance 30 s). */
-void requestAllLines() {
-    g_webReqLigne.store(-1);
-    g_webReqCarousel.store(false);
-    g_webReqAllLines.store(true);
 }
 
 /** @brief Poste une demande atomique de sélection/désélection de gare depuis le Web. */
@@ -1267,23 +1173,24 @@ void handleEncoderDelta(int delta) {
         return;
     }
 
-    if (g_level == NavLevel::LIGNE || g_level == NavLevel::ALL_LINES || g_level == NavLevel::CAROUSEL) {
-        // Scroll circulaire : R1..S52 (0..NB_LIGNES-1) + TOUS / réseau 30 s (NB_LIGNES) + AUTO / Carrousel (NB_LIGNES+1)
-        int curSlot = (g_level == NavLevel::ALL_LINES) ? (int)NB_LIGNES
-                    : (g_level == NavLevel::CAROUSEL)  ? ((int)NB_LIGNES + 1)
-                    : (int)g_ligneIdx;
-        int total = (int)NB_LIGNES + 2;
-        int next  = (curSlot + delta) % total;
+    if (g_level == NavLevel::LIGNE) {
+        // Scroll circulaire : R1..S52 (0..NB_LIGNES-1) + AUTO / Carrousel (NB_LIGNES)
+        int total = (int)NB_LIGNES + 1;
+        int next  = ((int)g_ligneIdx + delta) % total;
         if (next < 0) next += total;
         if (next == (int)NB_LIGNES) {
-            g_level               = NavLevel::ALL_LINES;
-            g_carouselIntroActive = false;
-            g_traceFinished       = true;
-            g_forceLedRepaint     = true;
-            invalidateDisplayCache();
-        } else if (next == (int)NB_LIGNES + 1) {
             enterCarousel(millis());
         } else {
+            g_ligneIdx = (uint8_t)next;
+            startSerpentin((LigneId)g_ligneIdx, millis());
+        }
+
+    } else if (g_level == NavLevel::CAROUSEL) {
+        // Tourner l'encodeur quitte le carrousel et revient sur la ligne adjacente (R1 ou S52)
+        int total = (int)NB_LIGNES + 1;
+        int next  = ((int)NB_LIGNES + delta) % total;
+        if (next < 0) next += total;
+        if (next != (int)NB_LIGNES) {
             g_level               = NavLevel::LIGNE;
             g_ligneIdx            = (uint8_t)next;
             g_carouselIntroActive = false;
@@ -1351,11 +1258,6 @@ void handleEncoderButton(ButtonEventType type) {
         } else if (g_level == NavLevel::GARE) {
             // Deuxième clic : retour au niveau ligne
             g_level = NavLevel::LIGNE;
-            invalidateDisplayCache();
-        } else if (g_level == NavLevel::ALL_LINES) {
-            // Clic en mode TOUS : force l'avance visuelle / revient sur R1
-            g_level = NavLevel::LIGNE;
-            startSerpentin((LigneId)g_ligneIdx, millis());
             invalidateDisplayCache();
         } else if (g_level == NavLevel::CAROUSEL) {
             // Clic en mode AUTO : entrer dans le réglage de la durée d'alternance

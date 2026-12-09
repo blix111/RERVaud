@@ -21,7 +21,6 @@ namespace ModeExplore {
    */
   struct WebState {
     bool isCarousel;         ///< `true` si le carrousel automatique (`AUTO`) est actif
-    bool isAllLines;         ///< `true` si la vue réseau complet (`TOUS`, alternance 30 s) est active
     uint8_t activeLigneIdx;  ///< Indice de la ligne affichée (manuelle ou courante du carrousel)
     int8_t selectedGareIdx;  ///< Indice dans `GARES[]` de la gare mise en évidence (`-1` si vue ligne entière)
     uint8_t carouselSec;     ///< Durée d'affichage par ligne en mode carrousel (1..60 s)
@@ -67,9 +66,6 @@ namespace ModeExplore {
 
   /// Demande le passage en mode Carrousel automatique (`AUTO`) depuis le Web.
   void requestStartCarousel();
-
-  /// Demande le passage en vue réseau complet (`TOUS`, alternance 30 s sur lignes communes) depuis le Web.
-  void requestAllLines();
 
   /// Demande la mise en surbrillance d'une gare de la ligne active (`-1` = retour à la vue ligne entière).
   void requestSelectGare(int8_t gareIdx); // -1 = retour vue ligne entière

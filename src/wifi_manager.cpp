@@ -668,13 +668,10 @@ function renderModeCtrl(d) {
   document.querySelectorAll('.mbtn').forEach(b => b.classList.toggle('active', parseInt(b.dataset.m,10) === m));
 
   if (m === 4) { // MODE LIGNE
-    ttl.textContent = 'Mode Ligne \u2014 Choix, R\u00e9seau 30s, Carrousel & Serpentin';
-    let h = '<div class="btn-row" style="margin-bottom:8px">' +
-            '<button type="button" class="btn btn-sm ' + (d.isAllLines ? 'btn-red' : '') + '" onclick="sendModeCtrl({action:\'explore_all\'},\'Vue r\\u00e9seau TOUS (30s)\')">' +
-            (d.isAllLines ? 'R\u00e9seau TOUS (30s) actif' : 'R\u00e9seau TOUS (30s)') + '</button>' +
-            '<button type="button" class="btn btn-sm ' + (d.isCarousel ? 'btn-red' : '') + '" onclick="sendModeCtrl({action:\'explore_carousel\'},\'Carrousel activ\\u00e9\')">' +
-            (d.isCarousel ? 'Carrousel AUTO (' + d.carouselSec + 's) \u2022 ' + esc(d.activeName) : 'Carrousel AUTO (' + d.carouselSec + 's)') + '</button></div>';
-    h += '<div class="field" style="margin-top:6px;margin-bottom:4px"><label>Intervalle Carrousel <b id="vMcCar">' + d.carouselSec + ' s</b></label>' +
+    ttl.textContent = 'Mode Ligne \u2014 Choix, Carrousel & Serpentin';
+    let h = '<button type="button" class="btn btn-full ' + (d.isCarousel ? 'btn-red' : '') + '" onclick="sendModeCtrl({action:\'explore_carousel\'},\'Carrousel activ\\u00e9\')">' +
+            (d.isCarousel ? 'Carrousel AUTO actif (' + d.carouselSec + ' s) \u2022 ' + esc(d.activeName) : 'Lancer le Carrousel AUTO (' + d.carouselSec + ' s)') + '</button>';
+    h += '<div class="field" style="margin-top:11px;margin-bottom:4px"><label>Intervalle Carrousel <b id="vMcCar">' + d.carouselSec + ' s</b></label>' +
          '<input type="range" min="1" max="60" value="' + d.carouselSec + '" oninput="document.getElementById(\'vMcCar\').textContent=this.value+\' s\';document.getElementById(\'vCar\').textContent=this.value+\' s\';document.getElementById(\'rCar\').value=this.value" onchange="postQuick({carouselSec:this.value})"></div>';
     const spOn = !!d.serpentin;
     const spLp = !!d.serpentinLoop;
@@ -690,12 +687,12 @@ function renderModeCtrl(d) {
          '<input type="range" min="15" max="300" step="5" value="' + spMs + '" oninput="document.getElementById(\'vSerp\').textContent=this.value+\' ms/LED\'" onchange="sendModeCtrl({action:\'explore_serpentin\',enabled:1,ms:this.value},\'Vitesse \'+this.value+\' ms/LED\')"></div>';
     h += '<div class="subttl">Choisir une ligne</div><div class="line-grid">';
     (d.lines || []).forEach(l => {
-      const act = (!d.isCarousel && !d.isAllLines && d.activeLigne === l.idx);
+      const act = (!d.isCarousel && d.activeLigne === l.idx);
       h += '<button type="button" class="lbtn' + (act ? ' active' : '') + '" onclick="sendModeCtrl({action:\'explore_ligne\',idx:' + l.idx + '},\'Ligne ' + esc(l.name) + '\')">' +
            '<span class="dot" style="background:' + l.col + '"></span>' + esc(l.name) + '</button>';
     });
     h += '</div>';
-    if (!d.isCarousel && !d.isAllLines && d.gares && d.gares.length) {
+    if (!d.isCarousel && d.gares && d.gares.length) {
       h += '<div class="subttl">Mettre en &eacute;vidence une gare (' + esc(d.activeName) + ')</div><div class="chips">';
       h += '<button type="button" class="chip' + (d.selectedGare < 0 ? ' active' : '') + '" onclick="sendModeCtrl({action:\'explore_gare\',idx:-1},\'Toute la ligne\')">Toute la ligne</button>';
       d.gares.forEach(g => {
@@ -1398,10 +1395,9 @@ window.addEventListener('DOMContentLoaded', () => {
       const char* activeName = (st.activeLigneIdx < (uint8_t)LigneId::COUNT)
                                ? LIGNE_NOMS[st.activeLigneIdx] : "?";
       snprintf(tmp, sizeof(tmp),
-               "{\"mode\":4,\"isCarousel\":%s,\"isAllLines\":%s,\"activeLigne\":%u,\"activeName\":\"%s\","
+               "{\"mode\":4,\"isCarousel\":%s,\"activeLigne\":%u,\"activeName\":\"%s\","
                "\"selectedGare\":%d,\"carouselSec\":%u,\"serpentin\":%s,\"serpentinLoop\":%s,\"serpentinMs\":%u,\"lines\":",
                st.isCarousel ? "true" : "false",
-               st.isAllLines ? "true" : "false",
                (unsigned)st.activeLigneIdx, activeName,
                (int)st.selectedGareIdx, (unsigned)st.carouselSec,
                st.serpentinEnabled ? "true" : "false",
@@ -1550,10 +1546,6 @@ window.addEventListener('DOMContentLoaded', () => {
       if ((Mode)g_currentMode.load() != Mode::EXPLORE) g_requestedMode.store((int8_t)Mode::EXPLORE);
       ModeExplore::requestSetSerpentin(en, ms, rep, lp);
       SysLog::logf(SysLog::Level::INFO, "Mode Ligne Serpentin (Web) -> en=%d loop=%d ms=%d", (int)en, (int)lp, (int)ms);
-    } else if (act == "explore_all") {
-      if ((Mode)g_currentMode.load() != Mode::EXPLORE) g_requestedMode.store((int8_t)Mode::EXPLORE);
-      ModeExplore::requestAllLines();
-      SysLog::logf(SysLog::Level::INFO, "Mode Ligne reseau TOUS 30s (Web)");
     } else if (act == "live_train") {
       int idx = server->arg("idx").toInt();
       Mode cur = (Mode)g_currentMode.load();
