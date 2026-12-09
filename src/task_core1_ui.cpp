@@ -15,6 +15,7 @@
 // =============================================================================
 
 #include <Arduino.h>
+#include "config.h"
 #include "button_input.h"
 #include "mode_manager.h"
 #include "display_driver.h"
@@ -44,8 +45,7 @@ void taskCore1Ui(void* param) {
     char buf[8];
     if (ModeManager::brightnessPage() == 0) {
       uint8_t p = LedDriver::getBrightnessPercent();
-      if (p >= 100) snprintf(buf, sizeof(buf), "100%%");
-      else snprintf(buf, sizeof(buf), "b%2d%%", p);
+      snprintf(buf, sizeof(buf), "b%2u%%", (unsigned)p); // "b 1%" .. "b10%"
     } else {
       snprintf(buf, sizeof(buf), "d%2d ", DisplayDriver::getBrightness());
     }
@@ -113,11 +113,10 @@ void taskCore1Ui(void* param) {
         // Réinitialise le chronomètre d'inactivité (15 s) à chaque cran tourné.
         lastBrightnessActivity = millis();
         if (ModeManager::brightnessPage() == 0) {
-          // Page 0 : LEDs, pas fin de 1 % par cran, accéléré (×4) si l'utilisateur
-          // tourne vite (>= 2 crans capturés dans la même fenêtre de 5 ms).
-          int newP = (int)LedDriver::getBrightnessPercent() + delta * ((abs(delta) >= 2) ? 4 : 1);
-          if (newP < 0) newP = 0;
-          if (newP > 100) newP = 100;
+          // Page 0 : LEDs, niveau 1..10 (1 %..10 %), pas fin de 1 par cran.
+          int newP = (int)LedDriver::getBrightnessPercent() + delta;
+          if (newP < LED_BRIGHTNESS_MIN) newP = LED_BRIGHTNESS_MIN;
+          if (newP > LED_BRIGHTNESS_MAX) newP = LED_BRIGHTNESS_MAX;
           LedDriver::setBrightnessPercent((uint8_t)newP);
           // Rafraîchit immédiatement les LEDs (avec le framebuffer conservé du mode
           // précédent) pour offrir un retour visuel instantané de la luminosité.
@@ -146,7 +145,7 @@ void taskCore1Ui(void* param) {
     // Core 0 écrit dans les atomiques `g_pending*Bright` ; Core 1 les consomme
     // atomiquement (`exchange(-1)`) pour piloter RMT/I2C sans concurrence matérielle.
     int16_t reqLedB = g_pendingLedBright.exchange(-1);
-    if (reqLedB >= 0 && reqLedB <= 100) {
+    if (reqLedB >= LED_BRIGHTNESS_MIN && reqLedB <= LED_BRIGHTNESS_MAX) {
       LedDriver::setBrightnessPercent((uint8_t)reqLedB);
       LedDriver::saveBrightness();
       LedDriver::showAll();

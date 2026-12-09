@@ -28,10 +28,11 @@
 #define MAX_LEDS_PER_BUS 250
 
 #define NUM_BUSES 4
-// Luminosité globale par défaut (en %, 0..100). Bridage logiciel doux (~15 %)
-// utilisé au premier démarrage (avant sauvegarde NVS) pour le confort visuel
-// et pour limiter le courant consommé sur un port USB standard.
-#define LED_BRIGHTNESS 15
+// Luminosité globale LED (en %, bornée strictement de 1 à 10 % : niveau 1 = 1 %, niveau 10 = 10 %).
+// Protège le confort visuel et garantit une consommation compatible USB 5 V dans tous les modes.
+#define LED_BRIGHTNESS_MIN 1
+#define LED_BRIGHTNESS_MAX 10
+#define LED_BRIGHTNESS     5
 
 // --- Interface utilisateur (boutons & encodeur en INPUT_PULLUP, actifs à LOW) ---
 // L'encodeur rotatif est lu en quadrature par interruptions matérielles (A/B) ;

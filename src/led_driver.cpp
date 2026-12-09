@@ -90,7 +90,8 @@ namespace LedDriver {
     prefs.begin("trainboard", true);
     g_brightness = prefs.getUChar("bright", LED_BRIGHTNESS);
     prefs.end();
-    if (g_brightness > 100) g_brightness = 100;
+    if (g_brightness < LED_BRIGHTNESS_MIN) g_brightness = LED_BRIGHTNESS_MIN;
+    if (g_brightness > LED_BRIGHTNESS_MAX) g_brightness = LED_BRIGHTNESS_MAX;
 
     for (int i = 0; i < NUM_BUSES; i++) {
       // L'ESP32-S3 dispose exactement de 4 canaux TX RMT : 1 bloc mémoire par canal.
@@ -139,9 +140,11 @@ namespace LedDriver {
     return getBrightnessPercent();
   }
 
-  /// Définit la luminosité globale en RAM (bornée à 0..100 %).
+  /// Définit la luminosité globale en RAM (bornée de `LED_BRIGHTNESS_MIN` à `LED_BRIGHTNESS_MAX` : 1..10 %).
   void setBrightnessPercent(uint8_t percent) {
-    g_brightness = (percent > 100) ? 100 : percent;
+    if (percent < LED_BRIGHTNESS_MIN) percent = LED_BRIGHTNESS_MIN;
+    if (percent > LED_BRIGHTNESS_MAX) percent = LED_BRIGHTNESS_MAX;
+    g_brightness = percent;
   }
 
   /// Retourne la luminosité globale courante en pourcentage (0..100).

@@ -18,6 +18,7 @@
  *   `std::atomic`, et les lectures de `g_sharedData` se font sous `g_dataMutex`.
  */
 #include "wifi_manager.h"
+#include "config.h"
 #include "shared_state.h"
 #include "led_driver.h"
 #include "display_driver.h"
@@ -339,8 +340,8 @@ namespace {
     <div class="card">
       <div class="row-hdr"><h2>Luminosit&eacute;</h2></div>
       <div class="field">
-        <label>Luminosit&eacute; LEDs <b id="vLedB">15%</b></label>
-        <input id="rLedB" type="range" min="0" max="100" value="15" oninput="vLedB.textContent=this.value+'%'" onchange="postQuick({ledBright:this.value})">
+        <label>Luminosit&eacute; LEDs (1&ndash;10) <b id="vLedB">5%</b></label>
+        <input id="rLedB" type="range" min="1" max="10" value="5" oninput="vLedB.textContent=this.value+'%'" onchange="postQuick({ledBright:this.value})">
       </div>
       <div class="field" style="margin-bottom:0">
         <label>Afficheur 14 segments <b id="vDispB">4 / 15</b></label>
@@ -1145,7 +1146,7 @@ window.addEventListener('DOMContentLoaded', () => {
 
     // Les luminosités LED et 14 segments sont transmises par atomiques pour être appliquées sur Core 1
     if (server->hasArg("ledBright")) {
-      int v = constrain(server->arg("ledBright").toInt(), 0, 100);
+      int v = constrain(server->arg("ledBright").toInt(), LED_BRIGHTNESS_MIN, LED_BRIGHTNESS_MAX);
       g_pendingLedBright.store((int16_t)v);
     }
     if (server->hasArg("dispBright")) {

@@ -890,7 +890,7 @@ namespace {
       else if (strcasecmp(key, "scrollSpeedMs") == 0)     g_settings.scrollSpeedMs = (uint16_t)constrain(v, 60, 1000);
       else if (strcasecmp(key, "travelScalePct") == 0)    g_settings.travelScalePct = (uint16_t)constrain(v, 25, 300);
       else if (strcasecmp(key, "ledBright") == 0) {
-        LedDriver::setBrightnessPercent((uint8_t)constrain(v, 0, 100));
+        LedDriver::setBrightnessPercent((uint8_t)constrain(v, LED_BRIGHTNESS_MIN, LED_BRIGHTNESS_MAX));
         LedDriver::showAll();
       } else if (strcasecmp(key, "dispBright") == 0) {
         DisplayDriver::setBrightness((uint8_t)constrain(v, 0, 15));
