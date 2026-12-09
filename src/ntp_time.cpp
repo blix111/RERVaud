@@ -13,10 +13,11 @@
 
 #include "ntp_time.h"
 #include <Arduino.h>
+#include <atomic>
 
 namespace {
-  // Garde d'idempotence évitant de réinitialiser le client SNTP plusieurs fois.
-  bool started = false;
+  // Garde d'idempotence atomique (écrit sur Core 0, lu sur Core 1).
+  std::atomic<bool> started{false};
 }
 
 namespace NtpTime {
@@ -27,9 +28,9 @@ namespace NtpTime {
   ///   - `M3.5.0`   : passage en heure d'été le dernier dimanche (5.0) de mars (M3) à 02h00 ;
   ///   - `M10.5.0/3`: retour à l'heure d'hiver le dernier dimanche d'octobre (M10) à 03h00.
   void begin() {
-    if (started) return;
+    if (started.load()) return;
     configTzTime("CET-1CEST,M3.5.0,M10.5.0/3", "pool.ntp.org", "time.google.com");
-    started = true;
+    started.store(true);
   }
 
   /// Indique si au moins une réponse NTP valide a mis à jour le RTC système.
@@ -37,7 +38,7 @@ namespace NtpTime {
   /// `1577836800` correspond au 1er janvier 2020 00:00:00 UTC.
   bool isSynced() {
     // Synchronisé quand l'heure dépasse 2020 (epoch par défaut = 1970)
-    return started && time(nullptr) > 1577836800;
+    return started.load() && time(nullptr) > 1577836800;
   }
 
   /// Retourne le timestamp Unix courant (secondes UTC).

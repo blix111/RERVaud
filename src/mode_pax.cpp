@@ -15,6 +15,7 @@
 #include "led_driver.h"
 #include "display_driver.h"
 #include "stations.h"
+#include "shared_state.h"
 #include <atomic>
 
 namespace {
@@ -55,11 +56,11 @@ namespace {
         uint8_t r, gVal, bVal;
         switch (pct) {
           case 100: r = 255; gVal = 225; bVal = 150; break; // > 100k (Lausanne) : éclat maximal
-          case 80:  r = 160; gVal = 138; bVal =  88; break; // > 30k  (Renens, Fribourg) : fort
-          case 60:  r =  90; gVal =  76; bVal =  48; break; // > 25k  (Morges, Neuchâtel) : moyen+
-          case 40:  r =  44; gVal =  37; bVal =  22; break; // > 20k  (Nyon, Vevey) : moyen
-          case 20:  r =  18; gVal =  15; bVal =   9; break; // > 10k  (Yverdon, Montreux, Gland, Palézieux) : faible
-          default:  r =   5; gVal =   4; bVal =   2; break; // < 10k  (petites gares) : lueur minimale
+          case 80:  r = 170; gVal = 146; bVal =  94; break; // > 30k  (Renens, Fribourg) : fort
+          case 60:  r = 105; gVal =  90; bVal =  56; break; // > 25k  (Morges, Neuchâtel) : moyen+
+          case 40:  r =  58; gVal =  49; bVal =  30; break; // > 20k  (Nyon, Vevey) : moyen
+          case 20:  r =  28; gVal =  24; bVal =  14; break; // > 10k  (Yverdon, Montreux, Gland, Palézieux) : faible
+          default:  r =  12; gVal =  10; bVal =   5; break; // < 10k  (petites gares) : lueur minimale chaude
         }
         LedDriver::setPixel(ga.led.bus, ga.led.index, r, gVal, bVal);
       }
@@ -75,11 +76,12 @@ namespace ModePax {
    */
   void begin() {
     selectedGareIdx = -1;
-    g_webReqGare.store(-2); // Purge toute requête Web résiduelle
+    // Conserve une éventuelle requête Web en attente lors d'un changement de mode
     lastSelectedTime = 0;
     lastBlinkTime = millis();
     blinkState = true;
-    DisplayDriver::showScrolling("INFLUENCE", 220);
+    uint16_t speed = g_settings.scrollSpeedMs ? g_settings.scrollSpeedMs : 220;
+    DisplayDriver::showScrolling("INFLUENCE", speed);
     paintPax(true);
   }
 
@@ -92,6 +94,7 @@ namespace ModePax {
    */
   void render() {
     uint32_t now = millis();
+    uint16_t speed = g_settings.scrollSpeedMs ? g_settings.scrollSpeedMs : 220;
 
     // Consommation atomique d'une éventuelle commande provenant du serveur Web (Core 0)
     int8_t req = g_webReqGare.exchange(-2);
@@ -99,13 +102,13 @@ namespace ModePax {
       if (req < 0) {
         // Retour explicite à la vue globale
         selectedGareIdx = -1;
-        DisplayDriver::showScrolling("INFLUENCE", 220);
+        DisplayDriver::showScrolling("INFLUENCE", speed);
         paintPax(true);
       } else if (req < (int8_t)NB_GARES && GARES[req].pivotAPI) {
         selectedGareIdx = req;
         // Décalage de +14 s ajouté au timeout de 6 s => ~20 s de maintien depuis le Web
         lastSelectedTime = now + 14000;
-        DisplayDriver::showScrolling(GARES[selectedGareIdx].nomAPI, 220);
+        DisplayDriver::showScrolling(GARES[selectedGareIdx].nomAPI, speed);
         paintPax(true);
       }
     }
@@ -114,7 +117,7 @@ namespace ModePax {
     // (différence signée int32_t pour gérer correctement le décalage futur Web et le rollover millis)
     if (selectedGareIdx >= 0 && (int32_t)(now - lastSelectedTime) > 6000) {
       selectedGareIdx = -1;
-      DisplayDriver::showScrolling("INFLUENCE", 220);
+      DisplayDriver::showScrolling("INFLUENCE", speed);
       paintPax(true);
     }
 
@@ -139,12 +142,14 @@ namespace ModePax {
     int next = (selectedGareIdx < 0) ? 0 : (selectedGareIdx + delta);
     next = ((next % (int)NB_GARES) + (int)NB_GARES) % (int)NB_GARES;
     // Saute les entrées non-physiques (pivotAPI == false) comme la gare virtuelle HORS
-    while (!GARES[next].pivotAPI) {
+    for (uint8_t tries = 0; tries < NB_GARES && !GARES[next].pivotAPI; tries++) {
       next = (next + (delta >= 0 ? 1 : -1) + (int)NB_GARES) % (int)NB_GARES;
     }
+    if (!GARES[next].pivotAPI) return;
     selectedGareIdx = (int8_t)next;
     lastSelectedTime = millis();
-    DisplayDriver::showScrolling(GARES[selectedGareIdx].nomAPI, 220);
+    uint16_t speed = g_settings.scrollSpeedMs ? g_settings.scrollSpeedMs : 220;
+    DisplayDriver::showScrolling(GARES[selectedGareIdx].nomAPI, speed);
     paintPax(true);
   }
 

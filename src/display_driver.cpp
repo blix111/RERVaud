@@ -34,7 +34,7 @@ namespace {
   /// bits 0..5 = contour A..F, bits 6..7 = barre centrale G1/G2, bits 8..13 =
   /// diagonales et barres verticales H..N ; bit 14 = point décimal, inutilisé).
   uint16_t charTo14Seg(char c) {
-    switch (toupper(c)) {
+    switch (toupper((unsigned char)c)) {
       case '0': return 0x0C3F; case '1': return 0x0006; case '2': return 0x00DB;
       case '3': return 0x008F; case '4': return 0x00E6; case '5': return 0x2069;
       case '6': return 0x00FD; case '7': return 0x0007; case '8': return 0x00FF;
@@ -47,7 +47,7 @@ namespace {
       case 'R': return 0x20F3; case 'S': return 0x00ED; case 'T': return 0x1201;
       case 'U': return 0x003E; case 'V': return 0x0C30; case 'W': return 0x2836;
       case 'X': return 0x2D00; case 'Y': return 0x1500; case 'Z': return 0x0C09;
-      case '-': return 0x00C0; case '/': return 0x0C00;
+      case '-': return 0x00C0; case '+': return 0x12C0; case '/': return 0x0C00;
       case '%': return 0x0CED; case ' ': default: return 0x0000;
     }
   }

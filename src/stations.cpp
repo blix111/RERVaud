@@ -58,7 +58,7 @@ const uint8_t NB_GARES = sizeof(GARES) / sizeof(GARES[0]);
 // =============================================================================
 // TRONCONS — table unifiée LED x lignes
 // Chaque entrée = une LED physique + la liste des lignes qui la traversent
-// (jusqu'a 4 lignes par LED, cf. struct Troncon dans stations.h).
+// (jusqu'à 8 lignes par LED, cf. struct Troncon dans stations.h).
 // idxGareAmont/idxGareAval indiquent entre quelles gares se situe la LED
 // (sans sens imposé — le sens n'est pas utilisé dans les modes actuels).
 // =============================================================================
@@ -241,8 +241,8 @@ const Troncon TRONCONS[] = {
     // R1+R2+RE33 : AIGL(16) -- BEX(17)  (index 52)
     { {1, 52}, { TL(R1,16,17), TL(R2,16,17), TL(RE33,16,17) }, 3 },
 
-    // R1+RE33 : BEX(17) -- STMA(18)  (index 54)
-    { {1, 54}, { TL(R1,17,18), TL(RE33,17,18) }, 2 },
+    // R1+R2+RE33 : BEX(17) -- STMA(18)  (index 54)
+    { {1, 54}, { TL(R1,17,18), TL(R2,17,18), TL(RE33,17,18) }, 3 },
 
     // --- BUS 2 ---
 

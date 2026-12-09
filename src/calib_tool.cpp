@@ -829,7 +829,7 @@ namespace {
       char* ms = strtok(NULL, " ");
       if (ms) {
         uint32_t v = (uint32_t)atoi(ms);
-        if (v >= 200 && v <= 10000) g_ligneAlternationPeriodMs = v;
+        if (v >= 200 && v <= 60000) g_ligneAlternationPeriodMs = v;
         Serial.printf("OK: periode d'alternance = %u ms\n", (unsigned)g_ligneAlternationPeriodMs);
       }
     } else if (strcasecmp(cmd, "COLORSAVE") == 0) {
@@ -858,14 +858,16 @@ namespace {
           jsonEscape(tr.destination, escTo, sizeof(escTo));
           jsonEscape(tr.tripName, escName, sizeof(escName));
           const char* lgNom = (tr.ligne < (uint8_t)LigneId::COUNT) ? LIGNE_NOMS[tr.ligne] : "?";
-          Serial.printf("{\"ligne\":\"%s\",\"tripName\":\"%s\",\"to\":\"%s\",\"firstTime\":%lu,\"lastTime\":%lu,\"stops\":[",
-                        lgNom, escName, escTo, (unsigned long)tr.firstTime, (unsigned long)tr.lastTime);
+          Serial.printf("{\"ligne\":\"%s\",\"tripName\":\"%s\",\"to\":\"%s\",\"cancelled\":%s,\"firstTime\":%lu,\"lastTime\":%lu,\"stops\":[",
+                        lgNom, escName, escTo, tr.cancelled ? "true" : "false",
+                        (unsigned long)tr.firstTime, (unsigned long)tr.lastTime);
           for (uint8_t s = 0; s < tr.nbStops; s++) {
             const TripStop& st = tr.stops[s];
             const char* gCode = (st.gareIdx < NB_GARES) ? GARES[st.gareIdx].nomCourt : "?";
             if (s > 0) Serial.print(",");
-            Serial.printf("{\"code\":\"%s\",\"arrival\":%lu,\"departure\":%lu,\"delayMin\":%d}",
-                          gCode, (unsigned long)st.arrival, (unsigned long)st.departure, (int)st.delayMin);
+            Serial.printf("{\"code\":\"%s\",\"arrival\":%lu,\"departure\":%lu,\"delayMin\":%d,\"hasRt\":%s,\"cancelled\":%s}",
+                          gCode, (unsigned long)st.arrival, (unsigned long)st.departure, (int)st.delayMin,
+                          st.hasRealtime ? "true" : "false", st.cancelled ? "true" : "false");
           }
           Serial.print("]}");
         }

@@ -75,18 +75,17 @@ void setup() {
   CalibTool::beginBackground();
 
   // Lancement des tâches FreeRTOS épinglées (pinned) sur leurs cœurs dédiés.
-  // La pile réseau (16 Ko) absorbe le contexte TLS/HTTPClient et le parsing JSON.
+  // La pile réseau (16 Ko) absorbe le contexte HTTPClient/JSON ; la pile Web (10 Ko)
+  // garantit une marge confortable pour le rendu JSON et la pile TCP/lwIP.
   xTaskCreatePinnedToCore(taskCore0Network, "core0_network", 16384, nullptr, 1, nullptr, 0);
-  xTaskCreatePinnedToCore(taskCore0Web,     "core0_web",      6144, nullptr, 1, nullptr, 0);
+  xTaskCreatePinnedToCore(taskCore0Web,     "core0_web",     10240, nullptr, 1, nullptr, 0);
   xTaskCreatePinnedToCore(taskCore1Ui,      "core1_ui",       8192, nullptr, 1, nullptr, 1);
 }
 
 /// Boucle principale Arduino (exécutée par `loopTask` sur Core 1).
-/// Sert uniquement de passerelle USB WebSerial non bloquante vers le Studio.
+/// `CalibTool::pollBackground()` est désormais exécuté dans `taskCore1Ui` afin
+/// qu'une seule tâche manipule les bus matériels RMT (LEDs) et I2C (afficheur).
 void loop() {
-  // Écoute en permanence les commandes USB WebSerial du Studio (couleurs, settings, remap, test)
-  // même sans avoir démarré avec BNav2 enfoncé.
-  CalibTool::pollBackground();
-  vTaskDelay(pdMS_TO_TICKS(5)); // Évite de monopoliser Core 1 face à `taskCore1Ui`
+  vTaskDelay(pdMS_TO_TICKS(100));
 }
 

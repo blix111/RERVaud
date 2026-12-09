@@ -123,7 +123,9 @@ namespace SysLog {
   /// spinlock, puis construit le tableau JSON dans `out` hors section critique.
   size_t writeJson(char* out, size_t outSize) {
     if (outSize < 4) return 0;
-    LogEntry snap[LOG_CAPACITY];
+    // Tampon statique (~3,7 Ko) pour ne pas saturer la pile de taskCore0Web
+    // (appelé uniquement depuis le serveur HTTP mono-thread sur Core 0).
+    static LogEntry snap[LOG_CAPACITY];
     uint8_t n = 0;
 
     // Copie rapide sous verrou dans `snap[]`, du plus ancien (`start`) au plus récent.

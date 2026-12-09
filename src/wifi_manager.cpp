@@ -659,14 +659,22 @@ function loadModeCtrl() {
 function renderModeCtrl(d) {
   const ttl = document.getElementById('mcTitle');
   const box = document.getElementById('mcBody');
+  // Ne pas reconstruire le DOM pendant que l'utilisateur glisse un curseur dans #mcBody
+  const ae = document.activeElement;
+  if (ae && box.contains(ae) && ae.tagName === 'INPUT' && ae.type === 'range') return;
+  const prevList = box.querySelector('.tr-list');
+  const prevScroll = prevList ? prevList.scrollTop : 0;
   const m = (d.mode === 1) ? 0 : d.mode;
   document.querySelectorAll('.mbtn').forEach(b => b.classList.toggle('active', parseInt(b.dataset.m,10) === m));
 
   if (m === 4) { // MODE LIGNE
-    ttl.textContent = 'Mode Ligne \u2014 Choix, Carrousel & Serpentin';
-    let h = '<button type="button" class="btn btn-full ' + (d.isCarousel ? 'btn-red' : '') + '" onclick="sendModeCtrl({action:\'explore_carousel\'},\'Carrousel activ\\u00e9\')">' +
-            (d.isCarousel ? 'Carrousel AUTO actif (' + d.carouselSec + ' s) \u2022 ' + esc(d.activeName) : 'Lancer le Carrousel AUTO (' + d.carouselSec + ' s)') + '</button>';
-    h += '<div class="field" style="margin-top:11px;margin-bottom:4px"><label>Intervalle Carrousel <b id="vMcCar">' + d.carouselSec + ' s</b></label>' +
+    ttl.textContent = 'Mode Ligne \u2014 Choix, R\u00e9seau 30s, Carrousel & Serpentin';
+    let h = '<div class="btn-row" style="margin-bottom:8px">' +
+            '<button type="button" class="btn btn-sm ' + (d.isAllLines ? 'btn-red' : '') + '" onclick="sendModeCtrl({action:\'explore_all\'},\'Vue r\\u00e9seau TOUS (30s)\')">' +
+            (d.isAllLines ? 'R\u00e9seau TOUS (30s) actif' : 'R\u00e9seau TOUS (30s)') + '</button>' +
+            '<button type="button" class="btn btn-sm ' + (d.isCarousel ? 'btn-red' : '') + '" onclick="sendModeCtrl({action:\'explore_carousel\'},\'Carrousel activ\\u00e9\')">' +
+            (d.isCarousel ? 'Carrousel AUTO (' + d.carouselSec + 's) \u2022 ' + esc(d.activeName) : 'Carrousel AUTO (' + d.carouselSec + 's)') + '</button></div>';
+    h += '<div class="field" style="margin-top:6px;margin-bottom:4px"><label>Intervalle Carrousel <b id="vMcCar">' + d.carouselSec + ' s</b></label>' +
          '<input type="range" min="1" max="60" value="' + d.carouselSec + '" oninput="document.getElementById(\'vMcCar\').textContent=this.value+\' s\';document.getElementById(\'vCar\').textContent=this.value+\' s\';document.getElementById(\'rCar\').value=this.value" onchange="postQuick({carouselSec:this.value})"></div>';
     const spOn = !!d.serpentin;
     const spLp = !!d.serpentinLoop;
@@ -682,12 +690,12 @@ function renderModeCtrl(d) {
          '<input type="range" min="15" max="300" step="5" value="' + spMs + '" oninput="document.getElementById(\'vSerp\').textContent=this.value+\' ms/LED\'" onchange="sendModeCtrl({action:\'explore_serpentin\',enabled:1,ms:this.value},\'Vitesse \'+this.value+\' ms/LED\')"></div>';
     h += '<div class="subttl">Choisir une ligne</div><div class="line-grid">';
     (d.lines || []).forEach(l => {
-      const act = (!d.isCarousel && d.activeLigne === l.idx);
+      const act = (!d.isCarousel && !d.isAllLines && d.activeLigne === l.idx);
       h += '<button type="button" class="lbtn' + (act ? ' active' : '') + '" onclick="sendModeCtrl({action:\'explore_ligne\',idx:' + l.idx + '},\'Ligne ' + esc(l.name) + '\')">' +
            '<span class="dot" style="background:' + l.col + '"></span>' + esc(l.name) + '</button>';
     });
     h += '</div>';
-    if (!d.isCarousel && d.gares && d.gares.length) {
+    if (!d.isCarousel && !d.isAllLines && d.gares && d.gares.length) {
       h += '<div class="subttl">Mettre en &eacute;vidence une gare (' + esc(d.activeName) + ')</div><div class="chips">';
       h += '<button type="button" class="chip' + (d.selectedGare < 0 ? ' active' : '') + '" onclick="sendModeCtrl({action:\'explore_gare\',idx:-1},\'Toute la ligne\')">Toute la ligne</button>';
       d.gares.forEach(g => {
@@ -699,7 +707,11 @@ function renderModeCtrl(d) {
 
   } else if (m === 0) { // LIVE
     ttl.textContent = 'Mode LIVE \u2014 Trains & Filtres';
-    let h = '<div class="btn-row" style="margin-bottom:8px">' +
+    let h = '<div class="legend"><span><i class="dot" style="background:#22c55e"></i>0\u20132m</span>' +
+            '<span><i class="dot" style="background:#fb923c"></i>3\u20135m</span>' +
+            '<span><i class="dot" style="background:#ef4444"></i>&gt;5m / Suppr.</span>' +
+            '<span><i class="dot" style="background:#3b82f6"></i>Sans RT</span></div>';
+    h += '<div class="btn-row" style="margin-bottom:8px">' +
             '<button type="button" class="btn btn-sm ' + (d.selectedTrain < 0 ? 'btn-red' : '') + '" onclick="sendModeCtrl({action:\'live_train\',idx:-1},\'Vue globale + heure\')">Vue globale (Heure)</button>' +
             '<button type="button" class="btn btn-sm" onclick="sendModeCtrl({action:\'live_sync\'},\'SYNC API lanc\\u00e9e\')">SYNC API</button></div>';
     h += '<div class="subttl">Filtre LIVE (synchro Nav2+encodeur)</div><div class="chips">';
@@ -721,8 +733,9 @@ function renderModeCtrl(d) {
     } else {
       h += '<div class="tr-list">';
       trs.forEach(t => {
-        const dc = t.cancelled || t.delay >= 5 ? '#f87171' : (t.delay >= 3 ? '#fb923c' : (t.delay >= 1 ? '#fbbf24' : '#22c55e'));
-        const dl = t.cancelled ? 'SUPPR' : (t.delay > 0 ? ('+' + t.delay + 'm') : '\u00c0 l\'heure');
+        const noRt = (t.hasRt === false);
+        const dc = t.cancelled ? '#ef4444' : (noRt ? '#3b82f6' : (t.delay > 5 ? '#ef4444' : (t.delay >= 3 ? '#fb923c' : '#22c55e')));
+        const dl = t.cancelled ? 'SUPPR' : (noRt ? 'Sans RT' : (t.delay > 0 ? ('+' + t.delay + 'm') : '\u00c0 l\'heure'));
         h += '<button type="button" class="tr-btn' + (d.selectedTrain === t.idx ? ' active' : '') + '" onclick="sendModeCtrl({action:\'live_train\',idx:' + t.idx + '},\'Train ' + esc(t.code) + ' rep\\u00e9r\\u00e9\')">' +
              '<div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1">' +
              '<span class="badge" style="background:' + t.col + ';color:' + (t.col === '#ffffff' || t.col === '#ffcc00' ? '#0f172a' : '#fff') + '">' + esc(t.code) + '</span>' +
@@ -733,6 +746,8 @@ function renderModeCtrl(d) {
       h += '</div>';
     }
     box.innerHTML = h;
+    const newList = box.querySelector('.tr-list');
+    if (newList && prevScroll > 0) newList.scrollTop = prevScroll;
 
   } else if (m === 2) { // PAX
     ttl.textContent = 'Mode PAX \u2014 Affluence des gares';
@@ -748,8 +763,8 @@ function renderModeCtrl(d) {
   } else if (m === 3) { // PMR
     ttl.textContent = 'Mode PMR \u2014 Accessibilit&eacute; LHand';
     let h = '<div class="legend"><span><i class="dot" style="background:#00e600"></i>Conforme</span>' +
-            '<span><i class="dot" style="background:#ff8c00"></i>Partielle</span>' +
-            '<span><i class="dot" style="background:#ff0000"></i>Non conforme</span>' +
+            '<span><i class="dot" style="background:#ff6600"></i>Partielle</span>' +
+            '<span><i class="dot" style="background:#e60000"></i>Non conforme</span>' +
             '<span><i class="dot" style="background:#0066ff"></i>Inconnu</span></div>';
     h += '<button type="button" class="btn btn-full btn-sm ' + (d.selectedGare < 0 ? 'btn-red' : '') + '" onclick="sendModeCtrl({action:\'pmr_gare\',idx:-1},\'Vue globale PMR\')">Vue globale (toutes les gares)</button>';
     h += '<div class="subttl">Rep&eacute;rer une gare (clignote en blanc)</div><div class="chips">';
@@ -1197,6 +1212,7 @@ window.addEventListener('DOMContentLoaded', () => {
   void handleApiStations() {
     markWebActivity();
     uint8_t cnt[NB_GARES_PIVOT] = {};
+    bool polled[NB_GARES_PIVOT] = {};
     if (g_dataMutex && xSemaphoreTake(g_dataMutex, pdMS_TO_TICKS(40)) == pdTRUE) {
       uint8_t nt = g_sharedData.nbTrips;
       if (nt > MAX_LIVE_TRIPS) nt = MAX_LIVE_TRIPS;
@@ -1207,6 +1223,7 @@ window.addEventListener('DOMContentLoaded', () => {
           if (g < NB_GARES_PIVOT && cnt[g] < 250) cnt[g]++;
         }
       }
+      memcpy(polled, g_sharedData.stationPolled, sizeof(polled));
       xSemaphoreGive(g_dataMutex);
     }
 
@@ -1220,7 +1237,7 @@ window.addEventListener('DOMContentLoaded', () => {
       first = false;
       char hdr[64];
       snprintf(hdr, sizeof(hdr), "{\"idx\":%u,\"polled\":%s,\"count\":%u,\"code\":",
-               (unsigned)i, (cnt[i] > 0) ? "true" : "false", (unsigned)cnt[i]);
+               (unsigned)i, (polled[i] || cnt[i] > 0) ? "true" : "false", (unsigned)cnt[i]);
       appendRaw(g_jsonBuf, sizeof(g_jsonBuf), pos, hdr);
       appendJsonStr(g_jsonBuf, sizeof(g_jsonBuf), pos, GARES[i].nomCourt);
       appendRaw(g_jsonBuf, sizeof(g_jsonBuf), pos, ",\"name\":");
@@ -1381,9 +1398,10 @@ window.addEventListener('DOMContentLoaded', () => {
       const char* activeName = (st.activeLigneIdx < (uint8_t)LigneId::COUNT)
                                ? LIGNE_NOMS[st.activeLigneIdx] : "?";
       snprintf(tmp, sizeof(tmp),
-               "{\"mode\":4,\"isCarousel\":%s,\"activeLigne\":%u,\"activeName\":\"%s\","
+               "{\"mode\":4,\"isCarousel\":%s,\"isAllLines\":%s,\"activeLigne\":%u,\"activeName\":\"%s\","
                "\"selectedGare\":%d,\"carouselSec\":%u,\"serpentin\":%s,\"serpentinLoop\":%s,\"serpentinMs\":%u,\"lines\":",
                st.isCarousel ? "true" : "false",
+               st.isAllLines ? "true" : "false",
                (unsigned)st.activeLigneIdx, activeName,
                (int)st.selectedGareIdx, (unsigned)st.carouselSec,
                st.serpentinEnabled ? "true" : "false",
@@ -1445,8 +1463,9 @@ window.addEventListener('DOMContentLoaded', () => {
         appendJsonStr(g_jsonBuf, sizeof(g_jsonBuf), pos, toN);
         appendRaw(g_jsonBuf, sizeof(g_jsonBuf), pos, ",\"dest\":");
         appendJsonStr(g_jsonBuf, sizeof(g_jsonBuf), pos, trs[i].destination);
-        snprintf(tmp, sizeof(tmp), ",\"delay\":%d,\"cancelled\":%s}",
-                 (int)trs[i].delayMin, trs[i].cancelled ? "true" : "false");
+        snprintf(tmp, sizeof(tmp), ",\"delay\":%d,\"cancelled\":%s,\"hasRt\":%s}",
+                 (int)trs[i].delayMin, trs[i].cancelled ? "true" : "false",
+                 trs[i].hasRealtime ? "true" : "false");
         appendRaw(g_jsonBuf, sizeof(g_jsonBuf), pos, tmp);
       }
       appendRaw(g_jsonBuf, sizeof(g_jsonBuf), pos, "]}");
@@ -1531,6 +1550,10 @@ window.addEventListener('DOMContentLoaded', () => {
       if ((Mode)g_currentMode.load() != Mode::EXPLORE) g_requestedMode.store((int8_t)Mode::EXPLORE);
       ModeExplore::requestSetSerpentin(en, ms, rep, lp);
       SysLog::logf(SysLog::Level::INFO, "Mode Ligne Serpentin (Web) -> en=%d loop=%d ms=%d", (int)en, (int)lp, (int)ms);
+    } else if (act == "explore_all") {
+      if ((Mode)g_currentMode.load() != Mode::EXPLORE) g_requestedMode.store((int8_t)Mode::EXPLORE);
+      ModeExplore::requestAllLines();
+      SysLog::logf(SysLog::Level::INFO, "Mode Ligne reseau TOUS 30s (Web)");
     } else if (act == "live_train") {
       int idx = server->arg("idx").toInt();
       Mode cur = (Mode)g_currentMode.load();

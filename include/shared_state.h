@@ -40,6 +40,8 @@ enum class PaxLevel : uint8_t { PAX_UNKNOWN, PAX_LOW, PAX_MEDIUM, PAX_HIGH };
 struct TripStop {
   uint8_t gareIdx;     ///< Index dans `GARES[]` (0..28)
   int16_t delayMin;    ///< Retard réel en minutes à cet arrêt (0 = à l'heure, >0 = en retard)
+  bool    hasRealtime; ///< true si l'API a fourni une donnée de retard temps réel (`dep_delay`/`arr_delay`)
+  bool    cancelled;   ///< true si cet arrêt précis est signalé supprimé (`"X"`)
   uint32_t arrival;    ///< Timestamp Unix réel d'arrivée (0 si gare d'origine)
   uint32_t departure;  ///< Timestamp Unix réel de départ (0 si terminus)
 };
@@ -66,6 +68,7 @@ struct SharedData {
   PaxLevel paxByGare[64];         ///< Niveau d'affluence indexé par `gareIdx`
 
   bool apiHealthy;                ///< true si le dernier cycle API s'est déroulé sans erreur critique
+  bool stationPolled[NB_GARES_PIVOT]; ///< true dès que la gare a été interrogée avec succès au moins une fois
   time_t lastGoodPollEpoch;       ///< Epoch Unix du dernier poll API réussi
   uint32_t totalPollsOk;          ///< Compteur cumulé de requêtes API réussies
   uint32_t totalPollsFail;        ///< Compteur cumulé de requêtes API en échec

@@ -15,6 +15,7 @@
 #include "led_driver.h"
 #include "display_driver.h"
 #include "stations.h"
+#include "shared_state.h"
 #include <atomic>
 
 namespace {
@@ -64,11 +65,12 @@ namespace ModePmr {
    */
   void begin() {
     selectedGareIdx = -1;
-    g_webReqGare.store(-2); // Efface toute demande Web en attente
+    // Conserve une éventuelle requête Web en attente lors d'un changement de mode
     lastSelectedTime = 0;
     lastBlinkTime = millis();
     blinkState = true;
-    DisplayDriver::showScrolling("ACCESIBILITE", 220);
+    uint16_t speed = g_settings.scrollSpeedMs ? g_settings.scrollSpeedMs : 220;
+    DisplayDriver::showScrolling("ACCESSIBILITE", speed);
     paintPmr(true);
   }
 
@@ -76,10 +78,11 @@ namespace ModePmr {
    * @brief Met à jour l'état du mode PMR à chaque cycle de rendu sur Core 1.
    *
    * Traite les demandes atomiques du Web, gère le retour automatique au bandeau
-   * `"ACCESIBILITE"` après inactivité et pilote le clignotement 300 ms.
+   * `"ACCESSIBILITE"` après inactivité et pilote le clignotement 300 ms.
    */
   void render() {
     uint32_t now = millis();
+    uint16_t speed = g_settings.scrollSpeedMs ? g_settings.scrollSpeedMs : 220;
 
     // Consommation atomique d'une éventuelle commande issue du portail Web (Core 0)
     int8_t req = g_webReqGare.exchange(-2);
@@ -87,7 +90,7 @@ namespace ModePmr {
       if (req < 0) {
         // Retour immédiat à la vue globale
         selectedGareIdx = -1;
-        DisplayDriver::showScrolling("ACCESIBILITE", 220);
+        DisplayDriver::showScrolling("ACCESSIBILITE", speed);
         paintPmr(true);
       } else if (req < (int8_t)NB_GARES && GARES[req].pivotAPI) {
         selectedGareIdx = req;
@@ -98,11 +101,11 @@ namespace ModePmr {
       }
     }
 
-    // Retour automatique au défilement "ACCESIBILITE" après 4s sans toucher l'encodeur
+    // Retour automatique au défilement "ACCESSIBILITE" après 4s sans toucher l'encodeur
     // (soustraction signée int32_t compatible avec le décalage futur Web et le rollover millis)
     if (selectedGareIdx >= 0 && (int32_t)(now - lastSelectedTime) > 4000) {
       selectedGareIdx = -1;
-      DisplayDriver::showScrolling("ACCESIBILITE", 220);
+      DisplayDriver::showScrolling("ACCESSIBILITE", speed);
       paintPmr(true);
     }
 
@@ -127,9 +130,10 @@ namespace ModePmr {
     int next = (selectedGareIdx < 0) ? 0 : (selectedGareIdx + delta);
     next = ((next % (int)NB_GARES) + (int)NB_GARES) % (int)NB_GARES;
     // Ignore les gares virtuelles (pivotAPI == false)
-    while (!GARES[next].pivotAPI) {
+    for (uint8_t tries = 0; tries < NB_GARES && !GARES[next].pivotAPI; tries++) {
       next = (next + (delta >= 0 ? 1 : -1) + (int)NB_GARES) % (int)NB_GARES;
     }
+    if (!GARES[next].pivotAPI) return;
     selectedGareIdx = (int8_t)next;
     lastSelectedTime = millis();
     DisplayDriver::showText(GARES[selectedGareIdx].nomCourt);

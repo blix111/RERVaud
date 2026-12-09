@@ -38,9 +38,12 @@ namespace {
    */
   struct ActiveTrainLed {
     LedRef led;           ///< LED physique cible (gare si à quai, rail si en circulation)
+    LedRef trailLed;      ///< LED de traîne (utilisée pour différencier visuellement les RE33 en mouvement)
+    bool hasTrail;        ///< `true` si `trailLed` est valide (RE33 en circulation)
     uint8_t ligne;        ///< Indice `LigneId`
     int16_t delayMin;     ///< Retard effectif en minutes retenu pour le codage couleur
-    bool cancelled;       ///< `true` si la course est supprimée
+    bool cancelled;       ///< `true` si la course ou l'arrêt est supprimé (rouge clignotant)
+    bool hasRealtime;     ///< `true` si une donnée temps réel API est disponible (sinon bleu)
     uint8_t gareAmont;    ///< Gare de départ du tronçon courant (ou gare actuelle si à quai)
     uint8_t gareAval;     ///< Gare d'arrivée du tronçon courant (égale à `gareAmont` si à quai)
     char destination[24]; ///< Terminus de la course
@@ -53,6 +56,12 @@ namespace {
   portMUX_TYPE g_liveMux = portMUX_INITIALIZER_UNLOCKED;
   ModeLive::LiveTrainInfo g_webSnap[MAX_ACTIVE_TRAIN_LEDS];
   uint8_t g_webSnapCount = 0;
+  int8_t  g_webSnapSelected = -1;
+  uint8_t g_webSnapFilter = 0;
+
+  // Santé API capturée lors de `refreshData()` sous `g_dataMutex`
+  bool   g_apiHealthySnap = false;
+  time_t g_lastPollEpochSnap = 0;
 
   // Sélection d'un train via l'encodeur ou le Web (-1 = aucune sélection, vue globale)
   int8_t g_selectedTrainIdx = -1;
@@ -273,6 +282,10 @@ namespace {
       int d0 = abs((int)out[0].index - (int)ledA.index);
       int d1 = abs((int)out[n - 1].index - (int)ledA.index);
       if (d0 > d1) reverse = true;
+    } else if (out[0].bus == ledB.bus && out[n - 1].bus == ledB.bus) {
+      int d0 = abs((int)out[0].index - (int)ledB.index);
+      int d1 = abs((int)out[n - 1].index - (int)ledB.index);
+      if (d0 < d1) reverse = true; // out[0] plus proche de l'arrivée B que out[n-1] -> inverser
     } else if (out[n - 1].bus == ledA.bus && abs((int)out[n - 1].index - (int)ledA.index) <= 4) {
       reverse = true;
     } else if (out[0].bus == ledB.bus && abs((int)out[0].index - (int)ledB.index) <= 4) {
@@ -337,23 +350,33 @@ namespace {
    * Si deux trains de la même ligne se superposent sur la même LED, on conserve le retard
    * le plus défavorable (`delayMin` maximal).
    */
-  void addActiveTrainLed(LedRef led, uint8_t ligne, int16_t delayMin, bool cancelled,
-                         uint8_t gareAmont, uint8_t gareAval, const char* destination) {
+  void addActiveTrainLed(LedRef led, uint8_t ligne, int16_t delayMin, bool cancelled, bool hasRealtime,
+                         uint8_t gareAmont, uint8_t gareAval, const char* destination,
+                         bool hasTrail = false, LedRef trailLed = {0, 0}) {
     if (!matchesFilter(ligne)) return;
     for (uint8_t i = 0; i < g_nbTrainLeds; i++) {
       if (g_trainLeds[i].led.bus == led.bus &&
           g_trainLeds[i].led.index == led.index &&
           g_trainLeds[i].ligne == ligne) {
         if (delayMin > g_trainLeds[i].delayMin) g_trainLeds[i].delayMin = delayMin;
+        if (cancelled) g_trainLeds[i].cancelled = true;
+        if (hasRealtime) g_trainLeds[i].hasRealtime = true;
+        if (hasTrail && !g_trainLeds[i].hasTrail) {
+          g_trainLeds[i].hasTrail = true;
+          g_trainLeds[i].trailLed = trailLed;
+        }
         return;
       }
     }
     if (g_nbTrainLeds < MAX_ACTIVE_TRAIN_LEDS) {
       ActiveTrainLed& dst = g_trainLeds[g_nbTrainLeds++];
       dst.led = led;
+      dst.trailLed = trailLed;
+      dst.hasTrail = hasTrail;
       dst.ligne = ligne;
       dst.delayMin = delayMin;
       dst.cancelled = cancelled;
+      dst.hasRealtime = hasRealtime;
       dst.gareAmont = gareAmont;
       dst.gareAval = gareAval;
       strlcpy(dst.destination, destination ? destination : "", sizeof(dst.destination));
@@ -368,14 +391,25 @@ namespace {
    *    positionne le train sur la LED de la gare `stA`.
    * 2. Sinon, teste si `now` est strictement compris entre le départ réel de `stA` (+ `winSec`) et
    *    l'arrivée réelle à `stB` (- `winSec`) -> interpole linéairement l'indice dans `pathLeds[]` :
-   *    `ledIdx = (elapsed * nbLeds) / totalDur`, avec le retard `max(stA.delayMin, stB.delayMin)`.
+   *    `ledIdx = (elapsed * nbLeds) / totalDur`, avec bascule du retard à mi-parcours (`stA` puis `stB`).
    * 3. Publie enfin l'instantané `g_webSnap[]` sous spinlock `g_liveMux` pour le serveur Web (Core 0).
    *
    * @param now Horodatage Unix NTP courant en secondes (`0` si NTP pas encore synchronisé).
    */
   void computeTrainPositions(uint32_t now) {
     g_nbTrainLeds = 0;
-    if (now == 0) return;
+    if (now == 0) {
+      portENTER_CRITICAL(&g_liveMux);
+      g_webSnapCount = 0;
+      g_webSnapSelected = -1;
+      g_webSnapFilter = g_filterIdx;
+      portEXIT_CRITICAL(&g_liveMux);
+      return;
+    }
+
+    bool feedHealthy = WifiManager::isConnected() && g_apiHealthySnap &&
+                       (g_lastPollEpochSnap > 0) &&
+                       (now <= (uint32_t)g_lastPollEpochSnap + 180);
 
     uint32_t winSec = g_settings.stationWindowSec ? g_settings.stationWindowSec : 35;
     LedRef pathLeds[64];
@@ -390,13 +424,16 @@ namespace {
         const TripStop& stA = tr.stops[s];
         uint32_t tArrA = (stA.arrival > 0) ? stA.arrival : stA.departure;
         uint32_t tDepA = (stA.departure > 0) ? stA.departure : stA.arrival;
+        if (tArrA > tDepA) tArrA = tDepA;
 
         // 1) Train à quai dans la gare stA (de arrival - winSec jusqu'à departure + winSec)
         uint32_t tIn  = (tArrA > winSec) ? (tArrA - winSec) : 0;
         uint32_t tOut = tDepA + winSec;
         if (now >= tIn && now <= tOut) {
           if (stA.gareIdx < NB_GARES && GARES[stA.gareIdx].pivotAPI) {
-            addActiveTrainLed(GARES[stA.gareIdx].led, tr.ligne, stA.delayMin, tr.cancelled,
+            bool isCanc = tr.cancelled || stA.cancelled;
+            bool hasRt  = feedHealthy && stA.hasRealtime;
+            addActiveTrainLed(GARES[stA.gareIdx].led, tr.ligne, stA.delayMin, isCanc, hasRt,
                               stA.gareIdx, stA.gareIdx, tr.destination);
           }
           break;
@@ -420,9 +457,15 @@ namespace {
               uint32_t elapsed  = (now > startT) ? (now - startT) : 0;
               uint8_t ledIdx = (totalDur > 0) ? (uint8_t)((elapsed * nbLeds) / totalDur) : 0;
               if (ledIdx >= nbLeds) ledIdx = nbLeds - 1;
-              int16_t segDelay = (elapsed < totalDur / 2) ? stA.delayMin : stB.delayMin;
-              addActiveTrainLed(pathLeds[ledIdx], tr.ligne, segDelay, tr.cancelled,
-                                stA.gareIdx, stB.gareIdx, tr.destination);
+              bool firstHalf = (elapsed < totalDur / 2);
+              int16_t segDelay = firstHalf ? stA.delayMin : stB.delayMin;
+              bool isCanc      = tr.cancelled || stA.cancelled || stB.cancelled;
+              bool hasRt       = feedHealthy && (firstHalf ? stA.hasRealtime : stB.hasRealtime);
+              // Différenciation visuelle RE33 : affiche une LED de traîne atténuée derrière la tête
+              bool hasTrail = (tr.ligne == (uint8_t)LigneId::RE33 && ledIdx > 0);
+              LedRef trailLed = hasTrail ? pathLeds[ledIdx - 1] : LedRef{0, 0};
+              addActiveTrainLed(pathLeds[ledIdx], tr.ligne, segDelay, isCanc, hasRt,
+                                stA.gareIdx, stB.gareIdx, tr.destination, hasTrail, trailLed);
             }
             break;
           }
@@ -437,13 +480,16 @@ namespace {
 
     // Publication atomique (spinlock très court) vers le serveur Web sur Core 0
     portENTER_CRITICAL(&g_liveMux);
-    g_webSnapCount = g_nbTrainLeds;
+    g_webSnapCount    = g_nbTrainLeds;
+    g_webSnapSelected = g_selectedTrainIdx;
+    g_webSnapFilter   = g_filterIdx;
     for (uint8_t i = 0; i < g_nbTrainLeds; i++) {
-      g_webSnap[i].ligne     = g_trainLeds[i].ligne;
-      g_webSnap[i].gareAmont = g_trainLeds[i].gareAmont;
-      g_webSnap[i].gareAval  = g_trainLeds[i].gareAval;
-      g_webSnap[i].delayMin  = g_trainLeds[i].delayMin;
-      g_webSnap[i].cancelled = g_trainLeds[i].cancelled;
+      g_webSnap[i].ligne       = g_trainLeds[i].ligne;
+      g_webSnap[i].gareAmont   = g_trainLeds[i].gareAmont;
+      g_webSnap[i].gareAval    = g_trainLeds[i].gareAval;
+      g_webSnap[i].delayMin    = g_trainLeds[i].delayMin;
+      g_webSnap[i].cancelled   = g_trainLeds[i].cancelled;
+      g_webSnap[i].hasRealtime = g_trainLeds[i].hasRealtime;
       strlcpy(g_webSnap[i].destination, g_trainLeds[i].destination, sizeof(g_webSnap[i].destination));
     }
     portEXIT_CRITICAL(&g_liveMux);
@@ -461,6 +507,8 @@ namespace {
       if (g_localNbTrips > 0) {
         memcpy(g_localTrips, g_sharedData.trips, g_localNbTrips * sizeof(LiveTrip));
       }
+      g_apiHealthySnap    = g_sharedData.apiHealthy;
+      g_lastPollEpochSnap = g_sharedData.lastGoodPollEpoch;
       xSemaphoreGive(g_dataMutex);
     }
 
@@ -468,19 +516,30 @@ namespace {
   }
 
   /**
-   * @brief Retourne la couleur RGB fixe traduisant l'état de ponctualité d'un train.
+   * @brief Retourne la couleur RGB réglementaire traduisant la ponctualité d'un train (cahier des charges).
    *
-   * Échelle de lecture immédiate sur la carte :
-   * - `<= 0 min` (à l'heure) : Vert `(0, 230, 0)`
-   * - `1 à 2 min` de retard  : Jaune/Ambre `(255, 180, 0)`
-   * - `3 à 4 min` de retard  : Orange vif `(255, 65, 0)`
-   * - `>= 5 min` ou supprimé : Rouge `(255, 0, 0)`
+   * Barème officiel (`Directives_merged (5).pdf`, p. 1) :
+   * - Supprimé           : Rouge `(255, 0, 0)` (clignotant dans `paintRealtimeTrains`)
+   * - Aucune donnée RT   : Bleu `(0, 102, 255)`
+   * - Retard > 5 min     : Rouge `(255, 0, 0)`
+   * - Retard 3 à 5 min   : Orange `(255, 65, 0)`
+   * - Retard 0 à 2 min   : Vert `(0, 230, 0)` (entre 0 et 3 minutes)
    */
-  LineColor colorForDelay(int16_t delayMin, bool cancelled) {
-    if (cancelled || delayMin >= 5) return LineColor{255, 0, 0};
-    if (delayMin >= 3)              return LineColor{255, 65, 0};
-    if (delayMin >= 1)              return LineColor{255, 180, 0};
+  LineColor colorForDelay(int16_t delayMin, bool cancelled, bool hasRealtime) {
+    if (cancelled)      return LineColor{255, 0, 0};
+    if (!hasRealtime)   return LineColor{0, 102, 255};
+    if (delayMin > 5)   return LineColor{255, 0, 0};
+    if (delayMin >= 3)  return LineColor{255, 65, 0};
     return LineColor{0, 230, 0};
+  }
+
+  /// Priorité visuelle en cas de superposition de plusieurs trains sur une même LED (le plus critique prime).
+  uint8_t severityRank(const ActiveTrainLed& tr) {
+    if (tr.cancelled)     return 5;
+    if (!tr.hasRealtime)  return 1;
+    if (tr.delayMin > 5)  return 4;
+    if (tr.delayMin >= 3) return 3;
+    return 2;
   }
 
   /**
@@ -547,6 +606,8 @@ namespace {
     char buf[56];
     if (tr.cancelled) {
       snprintf(buf, sizeof(buf), "%s %s SUPPR", nom, termAscii);
+    } else if (!tr.hasRealtime) {
+      snprintf(buf, sizeof(buf), "%s %s NO RT", nom, termAscii);
     } else if (tr.delayMin > 0) {
       snprintf(buf, sizeof(buf), "%s %s +%dMIN", nom, termAscii, (int)tr.delayMin);
     } else {
@@ -558,23 +619,86 @@ namespace {
   /**
    * @brief Peint les LEDs de tous les trains actifs (`g_trainLeds[]`).
    *
-   * Le train sélectionné alterne toutes les 200 ms entre blanc pur et sa couleur de retard
-   * afin de rester immédiatement identifiable tout en conservant l'information de ponctualité.
+   * Respecte intégralement le cahier des charges :
+   * - Ponctualité : Vert (0..2 min), Orange (3..5 min), Rouge (>5 min),
+   *   Rouge clignotant (train supprimé), Bleu (aucune donnée temps réel / hors-ligne).
+   * - Différenciation R / RE / S :
+   *   - R  (R1..R13)  : 1 LED fixe dans la couleur de retard.
+   *   - RE (RE33)     : 2 LEDs (tête 100 % + traîne 30 % en mouvement).
+   *   - S  (S5..S52)  : légère respiration douce (55 % <-> 100 % sur 1,6 s) dans la couleur de retard.
+   * - Superpositions : les trains sont peints par sévérité croissante (un train supprimé ou en retard
+   *   n'est jamais masqué par un train à l'heure), et le train sélectionné est peint en dernier.
    */
   void paintRealtimeTrains(uint32_t nowMs) {
     LedDriver::clearAll();
 
+    bool noLiveFeed = !WifiManager::isConnected() || !NtpTime::isSynced() || !g_apiHealthySnap;
+    if (g_nbTrainLeds == 0 && noLiveFeed) {
+      // Aucune donnée temps réel disponible -> allume les gares en bleu doux (cahier des charges)
+      for (uint8_t g = 0; g < NB_GARES; g++) {
+        if (!GARES[g].pivotAPI) continue;
+        LedDriver::setPixel(GARES[g].led.bus, GARES[g].led.index, 0, 70, 200);
+      }
+      LedDriver::showAll();
+      return;
+    }
+
+    // Respiration douce des trains S (triangle 55 %..100 % sur période 1600 ms)
+    uint32_t sPhase = nowMs % 1600;
+    uint32_t sDist  = (sPhase < 800) ? sPhase : (1600 - sPhase); // 0..800
+    uint16_t sScale = (uint16_t)(55 + (sDist * 45) / 800);       // 55..100 %
+
+    bool cancelOn = ((nowMs / 250) % 2) == 0;
+
+    // Passe 1 : traînes des RegioExpress (RE33) en mouvement à 30 % d'intensité
     for (uint8_t i = 0; i < g_nbTrainLeds; i++) {
       const ActiveTrainLed& tr = g_trainLeds[i];
-      LineColor c = colorForDelay(tr.delayMin, tr.cancelled);
+      if (!tr.hasTrail) continue;
+      if (tr.cancelled && !cancelOn) continue;
+      LineColor c = colorForDelay(tr.delayMin, tr.cancelled, tr.hasRealtime);
+      LedDriver::setPixel(tr.trailLed.bus, tr.trailLed.index,
+                          (uint8_t)((c.r * 30) / 100),
+                          (uint8_t)((c.g * 30) / 100),
+                          (uint8_t)((c.b * 30) / 100));
+    }
 
-      if (g_selectedTrainIdx >= 0 && (uint8_t)g_selectedTrainIdx == i) {
-        bool whitePhase = ((nowMs / 200) % 2) == 0;
-        if (whitePhase) {
-          LedDriver::setPixel(tr.led.bus, tr.led.index, 255, 255, 255);
+    // Passe 2 : trains principaux peints par ordre croissant de sévérité (1..5)
+    for (uint8_t rank = 1; rank <= 5; rank++) {
+      for (uint8_t i = 0; i < g_nbTrainLeds; i++) {
+        const ActiveTrainLed& tr = g_trainLeds[i];
+        if (severityRank(tr) != rank) continue;
+
+        if (tr.cancelled) {
+          if (cancelOn) {
+            LedDriver::setPixel(tr.led.bus, tr.led.index, 255, 0, 0);
+          } else {
+            LedDriver::setPixel(tr.led.bus, tr.led.index, 0, 0, 0);
+          }
+          continue;
+        }
+
+        LineColor c = colorForDelay(tr.delayMin, false, tr.hasRealtime);
+        bool isSBahn = (tr.ligne >= (uint8_t)LigneId::S5 && tr.ligne < (uint8_t)LigneId::COUNT);
+        if (isSBahn) {
+          LedDriver::setPixel(tr.led.bus, tr.led.index,
+                              (uint8_t)((c.r * sScale) / 100),
+                              (uint8_t)((c.g * sScale) / 100),
+                              (uint8_t)((c.b * sScale) / 100));
         } else {
           LedDriver::setPixel(tr.led.bus, tr.led.index, c.r, c.g, c.b);
         }
+      }
+    }
+
+    // Passe 3 : train sélectionné par l'encodeur/Web toujours peint en dernier (clignotement blanc 200 ms)
+    if (g_selectedTrainIdx >= 0 && (uint8_t)g_selectedTrainIdx < g_nbTrainLeds) {
+      const ActiveTrainLed& tr = g_trainLeds[g_selectedTrainIdx];
+      LineColor c = colorForDelay(tr.delayMin, tr.cancelled, tr.hasRealtime);
+      bool whitePhase = ((nowMs / 200) % 2) == 0;
+      if (whitePhase) {
+        LedDriver::setPixel(tr.led.bus, tr.led.index, 255, 255, 255);
+      } else if (tr.cancelled && !cancelOn) {
+        LedDriver::setPixel(tr.led.bus, tr.led.index, 0, 0, 0);
       } else {
         LedDriver::setPixel(tr.led.bus, tr.led.index, c.r, c.g, c.b);
       }
@@ -677,19 +801,23 @@ namespace ModeLive {
     // 4) Machine d'états de l'afficheur 14 segments en vue globale (bannière filtre -> bannière intro -> horloge)
     if (g_selectedTrainIdx < 0) {
       if (g_filterBannerActive) {
-        if (now >= g_filterBannerUntil) {
+        if ((int32_t)(now - g_filterBannerUntil) >= 0) {
           g_filterBannerActive = false;
           lastClockMin = 0xFFFFFFFF;
           if (NtpTime::isSynced()) {
             showClock();
           } else {
-            DisplayDriver::showScrolling("VUE LIVE", g_settings.scrollSpeedMs ? g_settings.scrollSpeedMs : 220);
+            DisplayDriver::showText(WifiManager::isConnected() ? "NORT" : "WIFI");
           }
         }
       } else if (bannerActive) {
-        if (now >= bannerUntil && NtpTime::isSynced()) {
+        if ((int32_t)(now - bannerUntil) >= 0) {
           bannerActive = false;
-          showClock();
+          if (NtpTime::isSynced()) {
+            showClock();
+          } else {
+            DisplayDriver::showText(WifiManager::isConnected() ? "NORT" : "WIFI");
+          }
         }
       } else if (NtpTime::isSynced()) {
         time_t t = NtpTime::now();
@@ -775,7 +903,7 @@ namespace ModeLive {
 
     g_filterBannerActive = true;
     g_filterBannerUntil = millis() + 1200;
-    DisplayDriver::showText("SYNC");
+    DisplayDriver::showText(WifiManager::isConnected() ? "SYNC" : "WIFI");
 
     refreshData();
     paintRealtimeTrains(millis());
@@ -790,9 +918,9 @@ namespace ModeLive {
     portENTER_CRITICAL(&g_liveMux);
     cnt = (g_webSnapCount < maxOut) ? g_webSnapCount : maxOut;
     for (uint8_t i = 0; i < cnt; i++) out[i] = g_webSnap[i];
+    if (outSelectedIdx) *outSelectedIdx = g_webSnapSelected;
+    if (outFilterIdx)   *outFilterIdx   = g_webSnapFilter;
     portEXIT_CRITICAL(&g_liveMux);
-    if (outSelectedIdx) *outSelectedIdx = g_selectedTrainIdx;
-    if (outFilterIdx)   *outFilterIdx   = g_filterIdx;
     return cnt;
   }
 

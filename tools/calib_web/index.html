@@ -492,7 +492,7 @@
         <span>Éditeur de Couleurs des 14 Lignes RER Vaud</span>
         <div style="display:flex;gap:8px;align-items:center">
           <label style="font-size:12px;color:var(--muted)">Période d'alternance (ms) :</label>
-          <input type="number" id="altPeriodInput" value="1500" min="200" max="10000" step="100" style="width:90px" onchange="sendCmd('ALTPERIOD '+this.value)">
+          <input type="number" id="altPeriodInput" value="1500" min="200" max="60000" step="100" style="width:90px" onchange="sendCmd('ALTPERIOD '+this.value)">
           <button class="success" onclick="saveAllColorsToBoard()">Sauvegarder dans l'ESP32 (NVS)</button>
           <button onclick="resetDefaultColors()">Réinitialiser défaut</button>
         </div>
@@ -760,7 +760,7 @@ const INITIAL_GARES = [
   { idx:21, code:"PAYE", api:"Payerne",           bus:2, index:9,  pivot:true },
   { idx:22, code:"ESTA", api:"Estavayer-Le-Lac",  bus:2, index:18, pivot:true },
   { idx:23, code:"KERZ", api:"Kerzers",           bus:3, index:10, pivot:true },
-  { idx:24, code:"INS",  api:"INS",               bus:3, index:17, pivot:true },
+  { idx:24, code:"INS",  api:"Ins",               bus:3, index:17, pivot:true },
   { idx:25, code:"NEUC", api:"Neuchatel",         bus:3, index:26, pivot:true },
   { idx:26, code:"GRAN", api:"Grandson",          bus:3, index:37, pivot:true },
   { idx:27, code:"YVER", api:"Yverdon-les-Bains", bus:3, index:39, pivot:true },
@@ -784,7 +784,7 @@ function buildInitialTroncons() {
   addRange(0, 46, 46, [{code:"S40", amont:"ROMO", aval:"PALE"}, {code:"S41", amont:"ROMO", aval:"PALE"}, {code:"R8", amont:"PALE", aval:"PAYE"}, {code:"R9", amont:"PALE", aval:"PAYE"}]);
   addRange(0, 47, 55, [{code:"S40", amont:"ROMO", aval:"PALE"}, {code:"S41", amont:"ROMO", aval:"PALE"}]);
   addRange(0, 57, 63, [{code:"S40", amont:"FRIB", aval:"ROMO"}, {code:"S41", amont:"FRIB", aval:"ROMO"}]);
-  addRange(0, 65, 77, [{code:"S30", amont:"YVER", aval:"FRIB"}]);
+  addRange(0, 65, 77, [{code:"S30", amont:"PAYE", aval:"FRIB"}]);
   addRange(0, 78, 90, [{code:"R8", amont:"PALE", aval:"PAYE"}, {code:"R9", amont:"PALE", aval:"PAYE"}]);
   // Bus 1
   addRange(1, 1, 2,   [{code:"RE33", amont:"NYON", aval:"GLAN"}]);
@@ -799,7 +799,7 @@ function buildInitialTroncons() {
   addRange(1, 45, 46, [{code:"R1", amont:"MONT", aval:"VILL"}, {code:"R2", amont:"MONT", aval:"VILL"}, {code:"RE33", amont:"MONT", aval:"VILL"}]);
   addRange(1, 48, 50, [{code:"R1", amont:"VILL", aval:"AIGL"}, {code:"R2", amont:"VILL", aval:"AIGL"}, {code:"RE33", amont:"VILL", aval:"AIGL"}]);
   addRange(1, 52, 52, [{code:"R1", amont:"AIGL", aval:"BEX"},  {code:"R2", amont:"AIGL", aval:"BEX"},  {code:"RE33", amont:"AIGL", aval:"BEX"}]);
-  addRange(1, 54, 54, [{code:"R1", amont:"BEX",  aval:"STMA"}, {code:"RE33", amont:"BEX", aval:"STMA"}]);
+  addRange(1, 54, 54, [{code:"R1", amont:"BEX",  aval:"STMA"}, {code:"R2", amont:"BEX", aval:"STMA"}, {code:"RE33", amont:"BEX", aval:"STMA"}]);
   // Bus 2
   addRange(2, 0, 2,   [{code:"S5", amont:"MORA", aval:"KERZ"}, {code:"S52", amont:"MORA", aval:"KERZ"}]);
   addRange(2, 4, 6,   [{code:"R9", amont:"AVEN", aval:"MORA"}, {code:"S5", amont:"AVEN", aval:"MORA"}, {code:"S52", amont:"AVEN", aval:"MORA"}]);
@@ -1095,8 +1095,7 @@ const LINE_CHAINS = [
   { ligne:"RE33", gares:["NYON","GLAN","ROLL","ALLA","MORG","RENE","LAUS","VEVE","MONT","VILL","AIGL","BEX","STMA"] },
   { ligne:"S5",   gares:["NEUC","INS","KERZ","HORS"] },
   { ligne:"S5",   gares:["AVEN","MORA","KERZ","HORS"] },
-  { ligne:"S30",  gares:["YVER","ESTA","PAYE"] },
-  { ligne:"S30",  gares:["YVER","FRIB"] },
+  { ligne:"S30",  gares:["YVER","ESTA","PAYE","FRIB"] },
   { ligne:"S40",  gares:["LAUS","PUID","PALE","ROMO","FRIB"] },
   { ligne:"S41",  gares:["LAUS","PUID","PALE","ROMO","FRIB"] },
   { ligne:"S52",  gares:["PAYE","AVEN","MORA","KERZ","HORS"] },
@@ -2391,7 +2390,7 @@ const SIM_SEGMENTS = [
   { a:"PALE", b:"PAYE" },
   { a:"YVER", b:"ESTA" },
   { a:"ESTA", b:"PAYE" },
-  { a:"YVER", b:"FRIB", cx: 700, cy: 265 },
+  { a:"PAYE", b:"FRIB", cx: 700, cy: 265 },
   { a:"PAYE", b:"AVEN" },
   { a:"AVEN", b:"MORA" },
   { a:"MORA", b:"KERZ" },
@@ -2402,10 +2401,11 @@ const SIM_SEGMENTS = [
 
 let esp32LiveData = null; // dernier @LIVEJSON@ reçu de l'ESP32
 
-function delayToHexJs(delayMin) {
-  if (delayMin >= 5) return "#ff0000";
+function delayToHexJs(delayMin, cancelled = false, hasRt = true) {
+  if (cancelled)     return "#ff0000";
+  if (!hasRt)        return "#0066ff";
+  if (delayMin > 5)  return "#ff0000";
   if (delayMin >= 3) return "#ff4100";
-  if (delayMin >= 1) return "#ffb400";
   return "#00e600";
 }
 

@@ -24,6 +24,7 @@
 #include "mode_pmr.h"
 #include "mode_live.h"
 #include "shared_state.h"
+#include "calib_tool.h"
 
 /// Point d'entrée de la tâche FreeRTOS `core1_ui` (ne retourne jamais).
 void taskCore1Ui(void* param) {
@@ -52,6 +53,9 @@ void taskCore1Ui(void* param) {
   };
 
   for (;;) {
+    // --- 0. Passerelle USB WebSerial Studio (exécutée sur la même tâche que RMT/I2C) ---
+    CalibTool::pollBackground();
+
     // --- 1. Acquisition non bloquante des boutons et de l'encodeur (200 Hz) ---
     ButtonInput::poll();
 
@@ -78,8 +82,9 @@ void taskCore1Ui(void* param) {
       if (ev.button == ButtonId::ENCODER) {
         if (ModeManager::current() == Mode::EXPLORE) {
           ModeExplore::handleEncoderButton(ev.type);
-        } else if (ModeManager::current() == Mode::LIVE ||
-                   ModeManager::current() == Mode::LIVE_TRAINS) {
+        } else if ((ModeManager::current() == Mode::LIVE ||
+                    ModeManager::current() == Mode::LIVE_TRAINS) &&
+                   ev.type == ButtonEventType::SHORT_PRESS) {
           ModeLive::handleEncoderButton();
         }
       }

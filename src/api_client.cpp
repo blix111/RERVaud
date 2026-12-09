@@ -158,20 +158,20 @@ namespace {
    * @brief Associe un nom officiel de gare issu de `search.ch` (`subsequent_stops[].name`) à son indice `GARES[]` (0..28).
    *
    * Gère les variantes orthographiques et bilingues CFF (ex. `"Fribourg/Freiburg"`, `"Murten/Morat"`,
-   * `"Palézieux"`, `"Neuchâtel"`, `"Renens VD"`, `"Bern"` -> gare virtuelle `28` HORS).
-   * Retourne `-1` pour toute halte intermédiaire absente du PCB (Pully, Lutry, Coppet, Genève, etc.),
-   * dont le retard sera néanmoins capturé dans `segMaxDelay`.
+   * `"Palézieux"`, `"Neuchâtel"`, `"Renens VD"`, `"Le Day"` -> `VALL(1)` pour la jonction R4,
+   * `"Bern"` / `"Gümmenen"` (racine) -> gare virtuelle `28` HORS).
+   * Retourne `-1` pour toute halte intermédiaire absente du PCB (Pully, Lutry, Coppet, Genève, etc.).
    */
-  int matchPassStationToGareIdx(const char* stName) {
+  int matchPassStationToGareIdx(const char* stName, bool isRootQuery = false) {
     if (!stName || !stName[0]) return -1;
-    size_t len = strlen(stName);
 
     if (strcasecmp(stName, "Le Brassus") == 0) return 0;
-    if (strcasecmp(stName, "Vallorbe") == 0) return 1;
+    if (strcasecmp(stName, "Vallorbe") == 0 || strcasecmp(stName, "Le Day") == 0) return 1;
     if (strcasecmp(stName, "Puidoux") == 0 || strcasecmp(stName, "Puidoux-Chexbres") == 0) return 2;
-    if (len <= 12 && strcasestr(stName, "Pal") && strcasestr(stName, "zieux")) return 3;
+    if (strcasecmp(stName, "Pal\xC3\xA9zieux") == 0 || strcasecmp(stName, "Palezieux") == 0) return 3;
     if (strcasecmp(stName, "Romont") == 0 || strcasecmp(stName, "Romont FR") == 0) return 4;
-    if (len <= 20 && (strcasestr(stName, "Fribourg") || strcasestr(stName, "Freiburg"))) return 5;
+    if (strcasecmp(stName, "Fribourg/Freiburg") == 0 || strcasecmp(stName, "Fribourg") == 0 ||
+        strcasecmp(stName, "Freiburg") == 0) return 5;
     if (strcasecmp(stName, "Nyon") == 0) return 6;
     if (strcasecmp(stName, "Gland") == 0) return 7;
     if (strcasecmp(stName, "Rolle") == 0) return 8;
@@ -185,17 +185,29 @@ namespace {
     if (strcasecmp(stName, "Aigle") == 0) return 16;
     if (strcasecmp(stName, "Bex") == 0) return 17;
     if (strcasecmp(stName, "St-Maurice") == 0) return 18;
-    if (len <= 14 && (strcasestr(stName, "Murten") || strcasestr(stName, "Morat"))) return 19;
+    if (strcasecmp(stName, "Murten/Morat") == 0 || strcasecmp(stName, "Morat") == 0 ||
+        strcasecmp(stName, "Murten") == 0) return 19;
     if (strcasecmp(stName, "Avenches") == 0) return 20;
     if (strcasecmp(stName, "Payerne") == 0) return 21;
     if (strcasecmp(stName, "Estavayer-le-Lac") == 0) return 22;
     if (strcasecmp(stName, "Kerzers") == 0) return 23;
     if (strcasecmp(stName, "Ins") == 0) return 24;
-    if (len <= 11 && strcasestr(stName, "Neuch")) return 25;
+    if (strcasecmp(stName, "Neuch\xC3\xA2tel") == 0 || strcasecmp(stName, "Neuchatel") == 0) return 25;
     if (strcasecmp(stName, "Grandson") == 0) return 26;
     if (strcasecmp(stName, "Yverdon-les-Bains") == 0) return 27;
-    if (strcasecmp(stName, "Bern") == 0) return 28; // HORS (bout de ligne S5/S52 côté Berne)
+    if (strcasecmp(stName, "Bern") == 0 || strcasecmp(stName, "Berne") == 0) return 28; // HORS (côté Berne)
+    // Gümmenen (jonction S5/S52 juste avant Kerzers) : utilisé uniquement comme gare racine
+    // de polling pour capter les trains entrants Berne -> Kerzers sur les LEDs {3,0..9}.
+    if (isRootQuery && (strcasecmp(stName, "G\xC3\xBCmmenen") == 0 || strcasecmp(stName, "Gummenen") == 0)) return 28;
     return -1;
+  }
+
+  /// Indique si une chaîne de retard `search.ch` transporte une vraie donnée temps réel (non vide, non "?").
+  bool isRealtimeDelayStr(const char* s) {
+    if (!s || !s[0]) return false;
+    while (*s == ' ') s++;
+    if (!*s || *s == '?') return false;
+    return true;
   }
 
   /**
@@ -285,30 +297,55 @@ namespace ApiClient {
 
     uint32_t tStart = millis();
     tcpClient.stop();
-    tcpClient.setTimeout(8000);
+    tcpClient.setTimeout(8); // secondes (API NetworkClient ESP32 v3)
 
-    // 1) Encodage URL minimal du nom de gare (remplacement des espaces par %20)
-    char station[64];
+    // 1) Encodage URL du nom de gare (espaces et octets UTF-8 >= 0x80 ex. "Gümmenen")
+    char station[96];
     size_t k = 0;
+    static const char HEX_DIGITS[] = "0123456789ABCDEF";
     for (const char* p = stationApiName; *p && k < sizeof(station) - 4; p++) {
-      if (*p == ' ') { station[k++] = '%'; station[k++] = '2'; station[k++] = '0'; }
-      else station[k++] = *p;
+      uint8_t c = (uint8_t)*p;
+      if (c == ' ' || c >= 0x80) {
+        station[k++] = '%';
+        station[k++] = HEX_DIGITS[(c >> 4) & 0x0F];
+        station[k++] = HEX_DIGITS[c & 0x0F];
+      } else {
+        station[k++] = (char)c;
+      }
     }
     station[k] = '\0';
 
-    // 2) Lookback temporel adaptatif selon la densité de la gare et la durée des tronçons :
-    //    - 12 min à Lausanne (nœud le plus chargé, garantit que `limit` couvre toujours `now`).
+    // 2) Lookback temporel et limite adaptatifs selon la densité de la gare :
+    //    - 15 min à Lausanne (nœud le plus chargé, couvre Lausanne->Puidoux ~15 min avec limit<=24).
     //    - 18 min sur les grands hubs intermédiaires (Renens, Morges, Vevey, Nyon).
-    //    - 25 min à Fribourg (couvre le trajet Fribourg->Romont ~22 min pour S40/S41).
-    //    - 65 min à Le Brassus / Vallorbe (1-2 trains/h, couvre tout le trajet Le Brassus->Renens ~57 min).
-    //    - 35 min ailleurs (y compris Neuchâtel, couvrant Neuchâtel->Yverdon ~32 min pour R13).
+    //    - 25 min à Fribourg (couvre Fribourg->Romont ~22 min pour S40/S41).
+    //    - 45 min à Palézieux / Payerne (couvre Palézieux<->Payerne ~39 min pour R8/R9).
+    //    - 65 min à Le Brassus / Vallorbe (couvre tout le trajet Le Brassus->Renens ~57 min).
+    //    - 20 min à Gümmenen (trains entrants S5/S52 Berne->Kerzers ~5-10 min).
+    //    - 35 min ailleurs (y compris Neuchâtel et Le Day).
+    //    Sur les petits terminus/branches à faible cadence (Grandson, Bex, Allaman, Le Brassus,
+    //    Vallorbe, Le Day, Gümmenen, Avenches, Morat, Ins), on plafonne `limit` à 10 afin d'éviter
+    //    de charger 6 à 9 heures de trains futurs (divise par ~2,5 le pic RAM JSON sur ESP32-S3).
     uint8_t limit = g_settings.apiLimit ? g_settings.apiLimit : 22;
     if (limit < 16) limit = 16;
     if (limit > 24) limit = 24;
 
+    bool isLowFreq = (strcasestr(stationApiName, "Grandson") != nullptr) ||
+                     (strcasestr(stationApiName, "Brassus") != nullptr) ||
+                     (strcasestr(stationApiName, "Vallorbe") != nullptr) ||
+                     (strcasestr(stationApiName, "Le Day") != nullptr) ||
+                     (strcasestr(stationApiName, "Bex") != nullptr) ||
+                     (strcasestr(stationApiName, "Allaman") != nullptr) ||
+                     (strcasestr(stationApiName, "Avenches") != nullptr) ||
+                     (strcasestr(stationApiName, "Morat") != nullptr) ||
+                     (strcasecmp(stationApiName, "Ins") == 0) ||
+                     (strcasestr(stationApiName, "mmenen") != nullptr) ||
+                     (strcasestr(stationApiName, "Estavayer") != nullptr);
+    if (isLowFreq && limit > 10) limit = 10;
+
     int lookbackMin = 35;
     if (strcasestr(stationApiName, "Lausanne") != nullptr) {
-      lookbackMin = 12;
+      lookbackMin = 15;
     } else if (strcasestr(stationApiName, "Renens") != nullptr ||
                strcasestr(stationApiName, "Morges") != nullptr ||
                strcasestr(stationApiName, "Vevey") != nullptr ||
@@ -316,6 +353,11 @@ namespace ApiClient {
       lookbackMin = 18;
     } else if (strcasestr(stationApiName, "Fribourg") != nullptr) {
       lookbackMin = 25;
+    } else if (strcasestr(stationApiName, "mmenen") != nullptr) {
+      lookbackMin = 20;
+    } else if (strcasestr(stationApiName, "zieux") != nullptr ||
+               strcasestr(stationApiName, "Payerne") != nullptr) {
+      lookbackMin = 45;
     } else if (strcasestr(stationApiName, "Brassus") != nullptr ||
                strcasestr(stationApiName, "Vallorbe") != nullptr) {
       lookbackMin = 65;
@@ -383,7 +425,7 @@ namespace ApiClient {
     }
 
     // 5) Extraction des courses RER Vaud depuis `doc["connections"]`
-    int polledGareIdx = matchPassStationToGareIdx(stationApiName);
+    int polledGareIdx = matchPassStationToGareIdx(stationApiName, true);
     uint8_t n = 0;
     for (JsonObject e : doc["connections"].as<JsonArray>()) {
       if (n >= maxOut) break;
@@ -435,7 +477,9 @@ namespace ApiClient {
       bool rootCancelled = false;
       const char* depDelayStr0 = e["dep_delay"] | (const char*)nullptr;
       const char* arrDelayStr0 = e["arr_delay"] | (const char*)nullptr;
-      bool hasDepDelay0 = (depDelayStr0 && depDelayStr0[0] != '\0');
+      bool hasDepDelay0 = isRealtimeDelayStr(depDelayStr0);
+      bool hasArrDelay0 = isRealtimeDelayStr(arrDelayStr0);
+      bool hasRt0       = hasDepDelay0 || hasArrDelay0;
       int16_t depD0 = parseDelayStr(depDelayStr0, &rootCancelled);
       int16_t arrD0 = parseDelayStr(arrDelayStr0, &rootCancelled);
       int16_t rawBaseDelay = hasDepDelay0 ? depD0 : arrD0;
@@ -445,15 +489,16 @@ namespace ApiClient {
       uint32_t rawDep0 = parseIso(e["time"] | (const char*)nullptr);
       if (polledGareIdx >= 0 && rawDep0 > 0) {
         TripStop& st0 = tr.stops[tr.nbStops++];
-        st0.gareIdx   = (uint8_t)polledGareIdx;
-        st0.delayMin  = baseDelay;
-        st0.arrival   = 0; // Inconnu à la racine : sera préservé lors de mergeTrip() si déjà connu
-        st0.departure = (uint32_t)((int64_t)rawDep0 + (int64_t)rawBaseDelay * 60);
+        st0.gareIdx     = (uint8_t)polledGareIdx;
+        st0.delayMin    = baseDelay;
+        st0.hasRealtime = hasRt0;
+        st0.cancelled   = rootCancelled;
+        st0.arrival     = 0; // Inconnu à la racine : sera préservé lors de mergeTrip() si déjà connu
+        st0.departure   = (uint32_t)((int64_t)rawDep0 + (int64_t)rawBaseDelay * 60);
       }
 
       // 6) Parcours de tous les arrêts suivants (`subsequent_stops`) :
-      //    conserve uniquement les gares du PCB avec leur retard réel propre (sans polluer
-      //    la gare suivante avec un retard ponctuel d'une halte intermédiaire rattrapé entre-temps).
+      //    conserve uniquement les gares du PCB avec leur retard réel propre et statut temps réel.
       JsonArray subStops = e["subsequent_stops"].as<JsonArray>();
       if (!subStops.isNull() && subStops.size() > 0) {
         for (JsonObject p : subStops) {
@@ -462,7 +507,9 @@ namespace ApiClient {
           bool stopCanc = false;
           const char* pArrDelayStr = p["arr_delay"] | (const char*)nullptr;
           const char* pDepDelayStr = p["dep_delay"] | (const char*)nullptr;
-          bool hasPDepDelay = (pDepDelayStr && pDepDelayStr[0] != '\0');
+          bool hasPArrDelay = isRealtimeDelayStr(pArrDelayStr);
+          bool hasPDepDelay = isRealtimeDelayStr(pDepDelayStr);
+          bool hasPRt       = hasPArrDelay || hasPDepDelay;
           int16_t arrD = parseDelayStr(pArrDelayStr, &stopCanc);
           int16_t depD = parseDelayStr(pDepDelayStr, &stopCanc);
           uint32_t rawArrEp = parseIso(p["arr"] | (const char*)nullptr);
@@ -470,33 +517,44 @@ namespace ApiClient {
 
           // Pour un arrêt intermédiaire avec départ, on retient le retard au départ s'il est fourni
           // (un retard d'arrivée rattrapé pendant l'arrêt à quai ne doit pas marquer le train en retard).
-          int16_t d = (rawDepEp > 0) ? (hasPDepDelay ? depD : arrD) : arrD;
+          int16_t effDepD = hasPDepDelay ? depD : arrD;
+          int16_t d = (rawDepEp > 0) ? effDepD : arrD;
           if (d < 0) d = 0;
 
           const char* stName = p["name"] | "";
-          int gIdx = matchPassStationToGareIdx(stName);
+          int gIdx = matchPassStationToGareIdx(stName, false);
           if (gIdx < 0 || !isGareOnLine(lg, (uint8_t)gIdx)) {
-            continue;
-          }
-
-          // Évite les doublons consécutifs sur la même gare (ex. arrêt racine répété en tête de subsequent_stops)
-          if (tr.nbStops > 0 && tr.stops[tr.nbStops - 1].gareIdx == (uint8_t)gIdx) {
-            if (d > tr.stops[tr.nbStops - 1].delayMin) tr.stops[tr.nbStops - 1].delayMin = d;
             continue;
           }
 
           // Horaires réels estimés = horaires théoriques + retard (en secondes)
           uint32_t arr = (rawArrEp > 0) ? (uint32_t)((int64_t)rawArrEp + (int64_t)arrD * 60) : 0;
-          uint32_t dep = (rawDepEp > 0) ? (uint32_t)((int64_t)rawDepEp + (int64_t)depD * 60) : 0;
+          uint32_t dep = (rawDepEp > 0) ? (uint32_t)((int64_t)rawDepEp + (int64_t)effDepD * 60) : 0;
           // Écarte un horaire d'arrivée incohérent (stationnement > 15 min ou arrivée après départ > 2 min)
           if (arr > 0 && dep > 0 && (dep > arr + 900 || arr > dep + 120)) arr = 0;
           if (arr == 0 && dep == 0) continue;
 
+          // Évite les doublons consécutifs sur la même gare (ex. arrêt racine répété ou Le Day + Vallorbe sur R3)
+          if (tr.nbStops > 0 && tr.stops[tr.nbStops - 1].gareIdx == (uint8_t)gIdx) {
+            TripStop& prev = tr.stops[tr.nbStops - 1];
+            if (d > prev.delayMin) prev.delayMin = d;
+            if (hasPRt) prev.hasRealtime = true;
+            if (stopCanc) prev.cancelled = true;
+            // Si Vallorbe (terminus) suit Le Day sur un même nœud VALL(1), conserve son arrivée finale
+            if (strcasecmp(stName, "Vallorbe") == 0 && arr > 0 && dep == 0) {
+              prev.arrival = arr;
+              prev.departure = 0;
+            }
+            continue;
+          }
+
           TripStop& st = tr.stops[tr.nbStops++];
-          st.gareIdx   = (uint8_t)gIdx;
-          st.delayMin  = d;
-          st.arrival   = arr;
-          st.departure = dep;
+          st.gareIdx     = (uint8_t)gIdx;
+          st.delayMin    = d;
+          st.hasRealtime = hasPRt;
+          st.cancelled   = stopCanc;
+          st.arrival     = arr;
+          st.departure   = dep;
         }
       }
 

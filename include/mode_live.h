@@ -7,8 +7,9 @@
  *   par `taskCore0Network` (API `search.ch`).
  * - Calcule pour chaque train actif sa position exacte à la seconde près (à quai dans une gare
  *   ou interpolé linéairement entre deux gares le long des LEDs physiques du PCB).
- * - Code la ponctualité par couleur fixe (vert à l'heure, jaune 1-2 min, orange 3-4 min, rouge >=5 min
- *   ou supprimé) et affiche l'heure NTP ou la fiche détaillée du train sélectionné sur le 14 segments.
+ * - Code la ponctualité selon le cahier des charges (vert 0-2 min, orange 3-5 min, rouge >5 min,
+ *   rouge clignotant si supprimé, bleu si aucune donnée temps réel) avec différenciation visuelle
+ *   R / RE / S et affiche l'heure NTP ou la fiche détaillée du train sélectionné sur le 14 segments.
  * - Expose des fonctions thread-safe (atomiques + spinlock `portMUX_TYPE`) permettant à l'interface
  *   Web (Core 0) de lire les trains actifs, sélectionner un train, filtrer par famille/ligne ou
  *   déclencher une resynchronisation (`SYNC`).
@@ -24,8 +25,9 @@ namespace ModeLive {
     uint8_t ligne;        ///< Indice de ligne dans `LigneId` (0..LigneId::COUNT-1)
     uint8_t gareAmont;    ///< Indice `GARES[]` de la gare d'origine du tronçon (ou de la gare si à quai)
     uint8_t gareAval;     ///< Indice `GARES[]` de la gare suivante du tronçon (identique à `gareAmont` si à quai)
-    int16_t delayMin;     ///< Retard en minutes (>= 0, ou négatif si en avance)
+    int16_t delayMin;     ///< Retard en minutes (>= 0)
     bool cancelled;       ///< `true` si la course est signalée supprimée par `search.ch`
+    bool hasRealtime;     ///< `true` si une donnée temps réel (`dep_delay`/`arr_delay`) est disponible
     char destination[24]; ///< Nom du terminus affiché sur le bandeau Web et l'afficheur 14 segments
   };
 
