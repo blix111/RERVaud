@@ -461,11 +461,8 @@ namespace {
               int16_t segDelay = firstHalf ? stA.delayMin : stB.delayMin;
               bool isCanc      = tr.cancelled || stA.cancelled || stB.cancelled;
               bool hasRt       = feedHealthy && (firstHalf ? stA.hasRealtime : stB.hasRealtime);
-              // Différenciation visuelle RE33 : affiche une LED de traîne atténuée derrière la tête
-              bool hasTrail = (tr.ligne == (uint8_t)LigneId::RE33 && ledIdx > 0);
-              LedRef trailLed = hasTrail ? pathLeds[ledIdx - 1] : LedRef{0, 0};
               addActiveTrainLed(pathLeds[ledIdx], tr.ligne, segDelay, isCanc, hasRt,
-                                stA.gareIdx, stB.gareIdx, tr.destination, hasTrail, trailLed);
+                                stA.gareIdx, stB.gareIdx, tr.destination);
             }
             break;
           }
@@ -622,10 +619,8 @@ namespace {
    * Respecte intégralement le cahier des charges :
    * - Ponctualité : Vert (0..2 min), Orange (3..5 min), Rouge (>5 min),
    *   Rouge clignotant (train supprimé), Bleu (aucune donnée temps réel / hors-ligne).
-   * - Différenciation R / RE / S :
-   *   - R  (R1..R13)  : 1 LED fixe dans la couleur de retard.
-   *   - RE (RE33)     : 2 LEDs (tête 100 % + traîne 30 % en mouvement).
-   *   - S  (S5..S52)  : légère respiration douce (55 % <-> 100 % sur 1,6 s) dans la couleur de retard.
+   * - Différenciation R / RE / S : assurée par les filtres `ALLR`/`ALRE`/`ALLS` (`Nav2 + encodeur`
+   *   et portail Web) ainsi que l'afficheur 14 segments.
    * - Superpositions : les trains sont peints par sévérité croissante (un train supprimé ou en retard
    *   n'est jamais masqué par un train à l'heure), et le train sélectionné est peint en dernier.
    */
@@ -643,26 +638,9 @@ namespace {
       return;
     }
 
-    // Respiration douce des trains S (triangle 55 %..100 % sur période 1600 ms)
-    uint32_t sPhase = nowMs % 1600;
-    uint32_t sDist  = (sPhase < 800) ? sPhase : (1600 - sPhase); // 0..800
-    uint16_t sScale = (uint16_t)(55 + (sDist * 45) / 800);       // 55..100 %
-
     bool cancelOn = ((nowMs / 250) % 2) == 0;
 
-    // Passe 1 : traînes des RegioExpress (RE33) en mouvement à 30 % d'intensité
-    for (uint8_t i = 0; i < g_nbTrainLeds; i++) {
-      const ActiveTrainLed& tr = g_trainLeds[i];
-      if (!tr.hasTrail) continue;
-      if (tr.cancelled && !cancelOn) continue;
-      LineColor c = colorForDelay(tr.delayMin, tr.cancelled, tr.hasRealtime);
-      LedDriver::setPixel(tr.trailLed.bus, tr.trailLed.index,
-                          (uint8_t)((c.r * 30) / 100),
-                          (uint8_t)((c.g * 30) / 100),
-                          (uint8_t)((c.b * 30) / 100));
-    }
-
-    // Passe 2 : trains principaux peints par ordre croissant de sévérité (1..5)
+    // Passe 1 : trains peints par ordre croissant de sévérité (1..5), 1 LED nette par train
     for (uint8_t rank = 1; rank <= 5; rank++) {
       for (uint8_t i = 0; i < g_nbTrainLeds; i++) {
         const ActiveTrainLed& tr = g_trainLeds[i];
@@ -678,19 +656,11 @@ namespace {
         }
 
         LineColor c = colorForDelay(tr.delayMin, false, tr.hasRealtime);
-        bool isSBahn = (tr.ligne >= (uint8_t)LigneId::S5 && tr.ligne < (uint8_t)LigneId::COUNT);
-        if (isSBahn) {
-          LedDriver::setPixel(tr.led.bus, tr.led.index,
-                              (uint8_t)((c.r * sScale) / 100),
-                              (uint8_t)((c.g * sScale) / 100),
-                              (uint8_t)((c.b * sScale) / 100));
-        } else {
-          LedDriver::setPixel(tr.led.bus, tr.led.index, c.r, c.g, c.b);
-        }
+        LedDriver::setPixel(tr.led.bus, tr.led.index, c.r, c.g, c.b);
       }
     }
 
-    // Passe 3 : train sélectionné par l'encodeur/Web toujours peint en dernier (clignotement blanc 200 ms)
+    // Passe 2 : train sélectionné par l'encodeur/Web toujours peint en dernier (clignotement blanc 200 ms)
     if (g_selectedTrainIdx >= 0 && (uint8_t)g_selectedTrainIdx < g_nbTrainLeds) {
       const ActiveTrainLed& tr = g_trainLeds[g_selectedTrainIdx];
       LineColor c = colorForDelay(tr.delayMin, tr.cancelled, tr.hasRealtime);
