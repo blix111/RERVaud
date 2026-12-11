@@ -13,3 +13,7 @@ Thumbs.db
 # VS Code transient browse cache
 .vscode/.browse.c_cpp.db*
 .vscode/ipch/
+
+# Documents locaux hors Git (rapport & cahier des charges)
+DOC/RER VAUD.pdf
+Directives_merged (5).pdf
