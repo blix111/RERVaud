@@ -39,7 +39,7 @@ void taskCore1Ui(void* param) {
   uint8_t lastBrightPage = 0;          // Détection de bascule page 0 (LED) <-> page 1 (afficheur)
 
   // Formate et affiche sur le 14 segments la valeur de la page active du menu `BRIGHTNESS` :
-  //   - Page 0 (LEDs)      : `"b 15%"` ou `"100%"` (4 caractères exacts)
+  //   - Page 0 (LEDs)      : `"b 1%"` .. `"b10%"` (4 caractères exacts, échelle 1..10 %)
   //   - Page 1 (afficheur) : `"d 4 "` (niveau matériel HT16K33 de 0 à 15)
   auto showBrightnessPage = []() {
     char buf[8];
@@ -78,28 +78,25 @@ void taskCore1Ui(void* param) {
         continue;
       }
       ModeManager::handleButtonEvent(ev);
-      // Délégation des clics de l'encodeur au mode actif (ex. sélection/navigation)
-      if (ev.button == ButtonId::ENCODER) {
+      // Délégation des clics courts de l'encodeur au mode actif (ex. sélection/navigation)
+      if (ev.button == ButtonId::ENCODER && ev.type == ButtonEventType::SHORT_PRESS) {
         if (ModeManager::current() == Mode::EXPLORE) {
-          ModeExplore::handleEncoderButton(ev.type);
-        } else if ((ModeManager::current() == Mode::LIVE ||
-                    ModeManager::current() == Mode::LIVE_TRAINS) &&
-                   ev.type == ButtonEventType::SHORT_PRESS) {
+          ModeExplore::handleEncoderButton();
+        } else if (ModeManager::current() == Mode::LIVE) {
           ModeLive::handleEncoderButton();
         }
       }
     }
 
     // --- 3. Rotation encodeur avec NAV2 maintenu (geste modificateur) ---
-    // En LIVE / LIVE_TRAINS : change le filtre de ligne (TOUS, ALLR, R1..S52).
-    // En EXPLORE            : ajuste la vitesse de l'animation serpentin.
+    // En LIVE    : change le filtre de ligne (TOUS, ALLR, ALRE, ALLS, R1..S52).
+    // En EXPLORE : ouvre/ajuste le menu Settings du Mode Ligne (vitesse, boucle, carrousel).
     int navDelta = ButtonInput::takeNavHeldEncoderDelta();
     if (navDelta != 0) {
       if (g_studioLedOverride.load()) {
         g_studioLedOverride.store(false);
       }
-      if (ModeManager::current() == Mode::LIVE ||
-          ModeManager::current() == Mode::LIVE_TRAINS) {
+      if (ModeManager::current() == Mode::LIVE) {
         ModeLive::handleFilterDelta(navDelta);
       } else if (ModeManager::current() == Mode::EXPLORE) {
         ModeExplore::handleSerpentinDelta(navDelta);
@@ -129,8 +126,7 @@ void taskCore1Ui(void* param) {
           DisplayDriver::setBrightness((uint8_t)newL);
         }
         showBrightnessPage();
-      } else if (ModeManager::current() == Mode::LIVE ||
-                 ModeManager::current() == Mode::LIVE_TRAINS) {
+      } else if (ModeManager::current() == Mode::LIVE) {
         ModeLive::handleEncoderDelta(delta);
       } else if (ModeManager::current() == Mode::EXPLORE) {
         ModeExplore::handleEncoderDelta(delta);
@@ -181,20 +177,13 @@ void taskCore1Ui(void* param) {
           }
           break;
         case Mode::LIVE:
-          ModeLive::begin(false);
-          break;
-        case Mode::LIVE_TRAINS:
-          ModeLive::begin(true);
+          ModeLive::begin();
           break;
         case Mode::PAX:
           ModePax::begin();
           break;
         case Mode::PMR:
           ModePmr::begin();
-          break;
-        case Mode::CAL:
-          DisplayDriver::showText("CAL ");
-          LedDriver::showAll();
           break;
         case Mode::BRIGHTNESS: {
           lastBrightnessActivity = millis();
@@ -228,11 +217,10 @@ void taskCore1Ui(void* param) {
     if (!g_studioLedOverride.load() && (now - lastRenderTime >= 20)) {
       lastRenderTime = now;
       switch (cur) {
-        case Mode::LIVE:
-        case Mode::LIVE_TRAINS: ModeLive::render(); break;
-        case Mode::EXPLORE:     ModeExplore::render(); break;
-        case Mode::PAX:         ModePax::render(); break;
-        case Mode::PMR:         ModePmr::render(); break;
+        case Mode::LIVE:       ModeLive::render(); break;
+        case Mode::EXPLORE:    ModeExplore::render(); break;
+        case Mode::PAX:        ModePax::render(); break;
+        case Mode::PMR:        ModePmr::render(); break;
         case Mode::BRIGHTNESS: DisplayDriver::update(); break;
         default:               DisplayDriver::update(); break;
       }

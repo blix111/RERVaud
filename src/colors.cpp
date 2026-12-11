@@ -38,24 +38,9 @@ namespace {
   };
 }
 
-// Table active en RAM, écrasée par `Colors::begin()` si une personnalisation
-// valide existe en NVS ou modifiée à la volée depuis le Studio Web/USB.
-LigneSpec LIGNE_SPECS[(size_t)LigneId::COUNT] = {
-  { {0xFF, 0x66, 0x00}, {0xFF, 0x66, 0x00}, false },
-  { {0xFF, 0x00, 0x00}, {0xFF, 0x00, 0x00}, false },
-  { {0x00, 0x33, 0x99}, {0x00, 0x33, 0x99}, false },
-  { {0x00, 0x99, 0xFF}, {0x00, 0x99, 0xFF}, false },
-  { {0xFF, 0xCC, 0x00}, {0xFF, 0xCC, 0x00}, false },
-  { {0x66, 0xCC, 0x33}, {0x66, 0xCC, 0x33}, false },
-  { {0x00, 0x66, 0x22}, {0x00, 0x66, 0x22}, false },
-  { {0x99, 0x33, 0xCC}, {0x99, 0x33, 0xCC}, false },
-  { {0x8B, 0x45, 0x13}, {0x8B, 0x45, 0x13}, false },
-  { {0x80, 0x00, 0x20}, {0x80, 0x00, 0x20}, false },
-  { ROSE,               CYAN,               true  },
-  { ROSE,               CYAN,               true  },
-  { ROSE,               CYAN,               true  },
-  { {0xFF, 0xFF, 0xFF}, {0xFF, 0xFF, 0xFF}, false },
-};
+// Table active en RAM, initialisée depuis `DEFAULT_SPECS` (et surchargée par
+// une éventuelle personnalisation NVS) lors de `Colors::begin()`.
+LigneSpec LIGNE_SPECS[(size_t)LigneId::COUNT];
 
 // Demi-période active (ms) pour le basculement primaire <-> secondaire.
 uint32_t g_ligneAlternationPeriodMs = LIGNE_ALTERNATION_PERIOD_MS;

@@ -29,6 +29,9 @@ namespace ModeExplore {
     uint16_t serpentinMs;    ///< Vitesse du Serpentin en millisecondes par LED (15..300 ms)
   };
 
+  /// Charge les préférences NVS (Carrousel + Serpentin) au démarrage avant le lancement des tâches FreeRTOS.
+  void initPrefs();
+
   /// Initialise le mode Exploration (charge les préférences NVS, lance la bannière "MODE LIGNE" et le premier rendu).
   void begin();
 
@@ -97,6 +100,6 @@ namespace ModeExplore {
   /// Traite le geste « maintien Nav2 + rotation » : ouvre le menu Settings (Page 0) et ajuste la valeur courante.
   void handleSerpentinDelta(int delta);
 
-  /// Traite un appui court ou long sur le bouton de l'encodeur rotatif.
-  void handleEncoderButton(ButtonEventType type);
+  /// Traite un appui court sur le bouton de l'encodeur rotatif.
+  void handleEncoderButton();
 }

@@ -7,8 +7,8 @@
 // =============================================================================
 // Rôle :
 //   Gère les transitions entre les différents modes fonctionnels du TrainBoard
-//   (cycle principal via `NAV2`, accès au mode `LIVE_TRAINS`, menu caché
-//   `BRIGHTNESS`, et changements de mode commandés à distance depuis le Web).
+//   (cycle principal via `NAV2`, menu caché `BRIGHTNESS`, et changements de
+//   mode commandés à distance depuis le portail Web).
 //
 // Architecture FreeRTOS :
 //   - Exécuté exclusivement sur Core 1 dans `taskCore1Ui`.
@@ -17,15 +17,13 @@
 // =============================================================================
 
 /// Ensemble des modes d'affichage et de réglage du TrainBoard.
-/// L'ordre des premières valeurs (0..4) est partagé avec l'API Web (`g_requestedMode`).
+/// Les valeurs `0..3` sont partagées avec l'API Web (`/api/mode`, `g_requestedMode`).
 enum class Mode : uint8_t {
-  LIVE,        ///< Trafic temps réel : ponctualité/retards aux gares et trains en circulation
-  LIVE_TRAINS, ///< Variante temps réel focalisée sur la position des trains sur rail/gare
-  PAX,         ///< Carte thermique de fréquentation journalière des gares (voyageurs/jour)
-  PMR,         ///< Carte d'accessibilité des gares selon la loi LHand (conforme/partiel/non)
-  EXPLORE,     ///< Mode Ligne : exploration interactive ligne par ligne + sous-menu Settings
-  CAL,         ///< Mode calibration matériel
-  BRIGHTNESS   ///< Menu caché de réglage de luminosité (page 0 : LEDs, page 1 : afficheur)
+  LIVE       = 0, ///< Trafic temps réel : position des trains et ponctualité (retards)
+  PAX        = 1, ///< Carte d'affluence journalière des gares (6 paliers voyageurs/jour)
+  PMR        = 2, ///< Carte d'accessibilité des gares selon la loi LHand (4 statuts)
+  EXPLORE    = 3, ///< Mode Ligne : exploration interactive ligne par ligne, Carrousel & Serpentin
+  BRIGHTNESS = 4  ///< Menu caché de réglage de luminosité (page 0 : LEDs 1..10 %, page 1 : afficheur 0..15)
 };
 
 namespace ModeManager {
@@ -39,15 +37,10 @@ namespace ModeManager {
   uint8_t brightnessPage();
 
   /// Traite un événement bouton (`NAV2` court = cycle LIVE -> EXPLORE -> PAX -> PMR,
-  /// `BOTH`/`HOLD_3S` = entrée/sortie `BRIGHTNESS`, `HOLD_ROTATE` = bascule `LIVE_TRAINS`).
+  /// `BOTH`/`HOLD_3S` = entrée/sortie `BRIGHTNESS`).
   void handleButtonEvent(const ButtonEvent& ev);
-
-  /// Point d'extension pour une rotation encodeur gérée au niveau global (actuellement
-  /// déléguée directement à chaque mode dans `task_core1_ui.cpp`).
-  void handleEncoderDelta(int delta);
 
   /// Consomme une éventuelle demande asynchrone de changement de mode émise par
   /// l'interface Web (`g_requestedMode`). À appeler à chaque tour de `taskCore1Ui`.
   void tick();
 }
-

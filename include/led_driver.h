@@ -18,7 +18,7 @@
 //     l'atomique `g_pendingLedBright` afin que l'accès RMT reste sur Core 1.
 //
 // Clé NVS (namespace "trainboard") :
-//   - "bright" : luminosité globale en pourcentage (uint8_t, 0..100).
+//   - "bright" : luminosité globale en pourcentage (uint8_t, 1..10 %).
 // =============================================================================
 
 namespace LedDriver {
@@ -43,15 +43,15 @@ namespace LedDriver {
   /// Transmet séquentiellement les 4 bus LED vers le matériel.
   void showAll();
 
-  // --- Luminosité globale (0..100 %) ---
+  // --- Luminosité globale (1..10 %, cf. LED_BRIGHTNESS_MIN / LED_BRIGHTNESS_MAX) ---
 
   /// Alias de `setBrightnessPercent()` (conservé pour compatibilité).
   void setBrightness(uint8_t v);
   /// Alias de `getBrightnessPercent()`.
   uint8_t getBrightness();
-  /// Modifie la luminosité globale en RAM (bornée à 0..100 %), sans écriture NVS.
+  /// Modifie la luminosité globale en RAM (bornée à 1..10 %), sans écriture NVS.
   void setBrightnessPercent(uint8_t percent);
-  /// Retourne la luminosité globale courante en pourcentage (0..100).
+  /// Retourne la luminosité globale courante en pourcentage (1..10).
   uint8_t getBrightnessPercent();
   /// Persiste la luminosité courante dans la NVS ("trainboard" / "bright").
   void saveBrightness();

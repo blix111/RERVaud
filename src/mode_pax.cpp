@@ -81,7 +81,7 @@ namespace ModePax {
     lastBlinkTime = millis();
     blinkState = true;
     uint16_t speed = g_settings.scrollSpeedMs ? g_settings.scrollSpeedMs : 220;
-    DisplayDriver::showScrolling("INFLUENCE", speed);
+    DisplayDriver::showScrolling("AFFLUENCE", speed);
     paintPax(true);
   }
 
@@ -102,7 +102,7 @@ namespace ModePax {
       if (req < 0) {
         // Retour explicite à la vue globale
         selectedGareIdx = -1;
-        DisplayDriver::showScrolling("INFLUENCE", speed);
+        DisplayDriver::showScrolling("AFFLUENCE", speed);
         paintPax(true);
       } else if (req < (int8_t)NB_GARES && GARES[req].pivotAPI) {
         selectedGareIdx = req;
@@ -113,11 +113,11 @@ namespace ModePax {
       }
     }
 
-    // Retour automatique au défilement "INFLUENCE" après 6s sans toucher l'encodeur
+    // Retour automatique au défilement "AFFLUENCE" après 6s sans toucher l'encodeur
     // (différence signée int32_t pour gérer correctement le décalage futur Web et le rollover millis)
     if (selectedGareIdx >= 0 && (int32_t)(now - lastSelectedTime) > 6000) {
       selectedGareIdx = -1;
-      DisplayDriver::showScrolling("INFLUENCE", speed);
+      DisplayDriver::showScrolling("AFFLUENCE", speed);
       paintPax(true);
     }
 

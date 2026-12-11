@@ -4,14 +4,14 @@
  *
  * Rôle dans l'architecture (exécuté sur Core 0 dans `taskCore0Network`) :
  * 1. Construit une requête HTTP 1.0 directe vers `http://search.ch/timetable/api/stationboard.json`
- *    avec lookback temporel adaptatif (12 min sur les grands nœuds très fréquentés, 35 min sur
- *    les branches rurales aux longs intervalles entre gares PCB).
+ *    avec lookback temporel adaptatif (15 min à Lausanne, 18 min sur les grands hubs, 20..45 min
+ *    sur les lignes régionales/Broye, jusqu'à 65 min sur Le Brassus / Vallorbe).
  * 2. Lit et filtre le flux JSON en streaming via `BufferedClientReader` (tampon 1 Ko) et
  *    `buildStationboardFilter()` (ArduinoJson `DeserializationOption::Filter`), afin de tenir
  *    confortablement dans la RAM interne de l'ESP32-S3 (0 PSRAM) avec une latence minimale.
  * 3. Identifie strictement les lignes RER Vaud (`R1..R13`, `RE33`, `S5..S52`), mappe chaque arrêt
- *    de `subsequent_stops[]` sur les 29 gares du PCB (`GARES[]`), agrège le retard maximal des
- *    haltes intermédiaires hors-PCB (`segMaxDelay`), puis garantit des horaires strictement
+ *    de `subsequent_stops[]` sur les 29 gares du PCB (`GARES[]`) avec son retard temps réel propre
+ *    (`dep_delay`/`arr_delay`, suppression `"X"`), puis garantit des horaires strictement
  *    croissants pour une interpolation fiable sur les LEDs.
  */
 #include "api_client.h"
@@ -284,10 +284,10 @@ namespace ApiClient {
    *        et produit un tableau de courses `LiveTrip` exploitables par `ModeLive`.
    *
    * Étapes clés :
-   * 1. Encodage URL minimal du nom de gare et calcul du lookback temporel adaptatif (12 min / 35 min).
+   * 1. Encodage URL minimal du nom de gare et calcul du lookback temporel adaptatif (15..65 min).
    * 2. Requête HTTP 1.0 sans réutilisation de socket (`useHTTP10(true)` évite le chunked transfer encoding).
    * 3. Décodage JSON filtré en streaming via `BufferedClientReader` + `buildStationboardFilter()`.
-   * 4. Filtrage RER Vaud, mappage des arrêts PCB, propagation des retards intermédiaires (`segMaxDelay`)
+   * 4. Filtrage RER Vaud, mappage des arrêts PCB, extraction des retards/suppressions par arrêt
    *    et lissage monotone croissant des timestamps le long de chaque course.
    */
   bool fetchStationTrips(const char* stationApiName,

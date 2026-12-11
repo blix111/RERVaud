@@ -6,10 +6,12 @@
 // stations.h — Modèle topologique du réseau RER Vaud mappé sur les LEDs du PCB
 // =============================================================================
 // Rôle :
-//   Décrit la correspondance entre la géographie ferroviaire (gares et tronçons
-//   de voie) et les adresses physiques `(bus, index)` des LEDs du PCB.
-//   Les tables constantes `GARES[]` et `TRONCONS[]` sont définies dans
-//   `stations.cpp` (générées/exportées via l'outil de calibration `CalibTool`).
+//   Décrit la correspondance entre la géographie ferroviaire (28 gares + 1
+//   sentinelle hors-PCB et 201 tronçons SMD) et les adresses physiques
+//   `(bus, index)` des LEDs du PCB. Fournit également les chaînes ordonnées
+//   de gares par ligne (`LINE_CHAINS[]`) et l'ordonnancement physique des LEDs
+//   de chaque tronçon (`getOrderedSegmentLeds()`), partagés entre `ModeLive`
+//   (interpolation temps réel) et `ModeExplore` (animation Serpentin).
 //
 // Architecture FreeRTOS :
 //   - Données constantes en flash (`const`), consultables simultanément sans
@@ -34,11 +36,10 @@ enum class LHandStatus : uint8_t {
 
 /// Descripteur d'une gare du réseau (ou de l'entrée sentinelle hors carte).
 struct Gare {
-  const char* nomCourt;   ///< Code court (4 car. max) affiché sur le 14 segments (ex. "LSN ")
+  const char* nomCourt;   ///< Code court (4 car. max) affiché sur le 14 segments (ex. "LAUS")
   const char* nomAPI;     ///< Nom exact attendu par l'API horaires `search.ch` (ex. "Lausanne")
   LedRef led;             ///< Adresse LED THT 5 mm de la gare sur le PCB
-  bool pivotAPI;          ///< true si la gare est interrogée activement par le poller API
-  uint8_t niveauPMR;      ///< Ancien champ PMR (0 = inconnu, conservé pour rétrocompatibilité)
+  bool pivotAPI;          ///< true si la gare physique existe sur le PCB et est interrogée par l'API
   uint32_t voyageurs;     ///< Fréquentation moyenne (voyageurs / jour ouvrable) pour le mode PAX
   LHandStatus lhand;      ///< Statut d'accessibilité LHand affiché en mode PMR
 };
@@ -64,6 +65,14 @@ struct Troncon {
   uint8_t nbLignes;                            ///< Nombre d'entrées valides dans `lignes[]`
 };
 
+/// Chaîne ordonnée des indices `GARES[]` formant une branche complète d'une ligne RER Vaud.
+/// Certaines lignes en Y (S5, S52) disposent de deux chaînes parcourues séquentiellement.
+struct LineChain {
+  uint8_t ligne;     ///< Indice `LigneId`
+  uint8_t gares[14]; ///< Indices ordonnés dans `GARES[]` d'un terminus à l'autre
+  uint8_t len;       ///< Nombre d'entrées valides dans `gares[]`
+};
+
 /// Table constante de toutes les gares du réseau (définie dans `stations.cpp`).
 extern const Gare GARES[];
 /// Nombre total d'entrées dans `GARES[]`.
@@ -74,14 +83,26 @@ extern const Troncon TRONCONS[];
 /// Nombre total d'entrées dans `TRONCONS[]`.
 extern const uint8_t NB_TRONCONS;
 
+/// Table constante des chaînes ordonnées de gares par ligne (définie dans `stations.cpp`).
+extern const LineChain LINE_CHAINS[];
+/// Nombre total de branches dans `LINE_CHAINS[]`.
+extern const uint8_t NB_LINE_CHAINS;
+
 /// Recherche l'index d'une gare dans `GARES[]` à partir de son code court (insensible
-/// aux espaces/casse selon implémentation). Retourne `-1` si introuvable.
+/// à la casse). Retourne `-1` si introuvable.
 int findGareIndexByCode(const char* nomCourt);
 
-/// Convertit la fréquentation journalière (`voyageurs`) d'une gare en pourcentage
-/// normalisé (0..100 %) utilisé pour l'affichage et l'échelle colorimétrique PAX.
+/// Convertit la fréquentation journalière (`voyageurs`) d'une gare en 6 paliers
+/// normalisés (10, 20, 40, 60, 80, 100 %) utilisés par le mode PAX.
 uint8_t affluencePercentForGare(const Gare& g);
 
-/// Retourne la couleur RGB associée à un statut d'accessibilité LHand.
+/// Retourne la couleur RGB associée à un statut d'accessibilité LHand (mode PMR).
 LineColor colorForLHand(LHandStatus status);
 
+/// Extrait dans l'ordre géographique `gareA -> gareB` les LEDs physiques d'un tronçon.
+/// Gère les 3 liaisons multi-bus/inversées du PCB (`PALE<->PAYE`, `YVER<->RENE`, `KERZ<->HORS`).
+/// Si `filterLigne >= 0`, ne retient que les LEDs appartenant à la ligne `(LigneId)filterLigne`.
+/// Retourne le nombre de LEDs placées dans `out` (0 si les deux gares ne sont pas adjacentes).
+uint8_t getOrderedSegmentLeds(uint8_t gareA, uint8_t gareB,
+                              LedRef out[], uint8_t maxLeds,
+                              int8_t filterLigne = -1);

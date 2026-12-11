@@ -20,26 +20,21 @@ SemaphoreHandle_t g_dataMutex = nullptr;
 // Canaux atomiques inter-cœurs initialisés à leur valeur neutre/sentinelle (-1 ou 0).
 std::atomic<uint8_t> g_currentMode{0};
 std::atomic<uint8_t> g_liveFilterIdx{0};
-std::atomic<int8_t> g_forcePollGare{-1};
-std::atomic<bool> g_studioLedOverride{false};
-std::atomic<int8_t> g_requestedMode{-1};
+std::atomic<int8_t>  g_forcePollGare{-1};
+std::atomic<bool>    g_studioLedOverride{false};
+std::atomic<int8_t>  g_requestedMode{-1};
 std::atomic<int16_t> g_pendingLedBright{-1};
-std::atomic<int8_t> g_pendingDispBright{-1};
+std::atomic<int8_t>  g_pendingDispBright{-1};
 
 namespace {
   /// Remplit `g_settings` avec les valeurs d'usine éprouvées pour l'API `search.ch`
   /// et l'affichage temps réel sur la carte RER Vaud.
   void setDefaultSettings() {
-    g_settings.pollFastMs        = 20;   // Balayage initial rapide au démarrage
-    g_settings.pollNormalMs      = 100;  // Cadence de croisière entre deux gares
-    g_settings.apiLimit          = 20;   // 20 départs demandés par gare à `search.ch`
-    g_settings.stationWindowSec  = 35;   // +/- 35 s autour d'un arrêt = train "à quai"
-    g_settings.gareLookaheadSec  = 1800; // Horizon 30 min pour la ponctualité d'une gare
-    g_settings.gareNoTrainMode   = 1;    // 1 = vert doux si aucun train dans les 30 min
-    g_settings.blinkBaseHalfMs   = 660;  // Clignotement doux (~0.75 Hz) à 0 min de retard
-    g_settings.blinkStepPerMinMs = 108;  // Accélération progressive par minute de retard
-    g_settings.scrollSpeedMs     = 220;  // 220 ms par caractère sur le 14 segments
-    g_settings.travelScalePct    = 100;  // Temps de trajet 100 % réel (sans accélération)
+    g_settings.pollFastMs       = 60;   // Balayage initial rapide au démarrage / changement de filtre
+    g_settings.pollNormalMs     = 1900; // Cadence de croisière (26 gares × ~2,1 s ≈ 55 s < 1 min)
+    g_settings.apiLimit         = 20;   // 20 départs demandés par gare à `search.ch` (16..24)
+    g_settings.stationWindowSec = 35;   // +/- 35 s autour d'un arrêt = train "à quai"
+    g_settings.scrollSpeedMs    = 220;  // 220 ms par caractère sur le 14 segments
   }
 }
 
@@ -77,4 +72,3 @@ namespace SharedState {
     saveSettings();
   }
 }
-

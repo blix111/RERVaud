@@ -11,7 +11,7 @@
  *     - Écoute en continu le port série USB (WebSerial depuis `tools/calib_web/index.html`)
  *       avec allocation paresseuse des tables RAM pour ne pas gaspiller de heap en usage normal.
  *     - Dès qu'une commande de preview LED/palette est reçue, met le rendu normal en pause
- *       via `SharedState::setCalibOverride(true)` jusqu'à action physique de l'utilisateur.
+ *       via `g_studioLedOverride.store(true)` jusqu'à action physique de l'utilisateur.
  */
 #include "calib_tool.h"
 #include "led_driver.h"
@@ -167,16 +167,14 @@ namespace {
 
   String buildSettingsJsonString() {
     String ip = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
-    char buf[384];
+    char buf[256];
     snprintf(buf, sizeof(buf),
              "{\"pollFastMs\":%u,\"pollNormalMs\":%u,\"apiLimit\":%u,"
-             "\"stationWindowSec\":%u,\"gareLookaheadSec\":%u,\"gareNoTrainMode\":%u,"
-             "\"blinkBaseHalfMs\":%u,\"blinkStepPerMinMs\":%u,\"scrollSpeedMs\":%u,"
-             "\"travelScalePct\":%u,\"ledBright\":%u,\"dispBright\":%u,\"ip\":\"%s\"}",
+             "\"stationWindowSec\":%u,\"scrollSpeedMs\":%u,"
+             "\"ledBright\":%u,\"dispBright\":%u,\"ip\":\"%s\"}",
              g_settings.pollFastMs, g_settings.pollNormalMs, g_settings.apiLimit,
-             g_settings.stationWindowSec, g_settings.gareLookaheadSec, g_settings.gareNoTrainMode,
-             g_settings.blinkBaseHalfMs, g_settings.blinkStepPerMinMs, g_settings.scrollSpeedMs,
-             g_settings.travelScalePct, LedDriver::getBrightnessPercent(), DisplayDriver::getBrightness(),
+             g_settings.stationWindowSec, g_settings.scrollSpeedMs,
+             LedDriver::getBrightnessPercent(), DisplayDriver::getBrightness(),
              ip.c_str());
     return String(buf);
   }
@@ -393,10 +391,10 @@ namespace {
 
   void refreshPreview() {
     if (reviewCode[0] != '\0') { renderReview(); return; }
-    uint8_t bright = LedDriver::getBrightness();
-    uint8_t r = (couleurIdx == 0 || couleurIdx == 3) ? bright : 0;
-    uint8_t g = (couleurIdx == 1 || couleurIdx == 3) ? bright : 0;
-    uint8_t b = (couleurIdx == 2 || couleurIdx == 3) ? bright : 0;
+    // Valeurs RGB brutes (0 ou 255) : LedDriver applique automatiquement la luminosité globale (1..10 %)
+    uint8_t r = (couleurIdx == 0 || couleurIdx == 3) ? 255 : 0;
+    uint8_t g = (couleurIdx == 1 || couleurIdx == 3) ? 255 : 0;
+    uint8_t b = (couleurIdx == 2 || couleurIdx == 3) ? 255 : 0;
     for (uint8_t bus = 0; bus < NUM_BUSES; bus++) {
       LedDriver::clearBus(bus);
       if (bus == busActif) {
@@ -481,6 +479,15 @@ namespace {
     return -1;
   }
 
+  const char* lhandName(LHandStatus st) {
+    switch (st) {
+      case LHandStatus::CONFORME:     return "LHandStatus::CONFORME";
+      case LHandStatus::PARTIEL:      return "LHandStatus::PARTIEL";
+      case LHandStatus::NON_CONFORME: return "LHandStatus::NON_CONFORME";
+      default:                        return "LHandStatus::INCONNU";
+    }
+  }
+
   void exportCpp() {
     static uint16_t gBus[MAX_EXPORT_GARES], gIdx[MAX_EXPORT_GARES]; uint16_t gCount;
     collectUsedGares(gBus, gIdx, &gCount, MAX_EXPORT_GARES);
@@ -489,8 +496,12 @@ namespace {
     Serial.println("const Gare GARES[] = {");
     for (uint16_t k = 0; k < gCount; k++) {
       CalibGareEntry& g = calibGares[gBus[k]][gIdx[k]];
-      Serial.printf("  { \"%s\", \"%s\", {%d, %d}, %s, 0 },\n",
-                    g.code, g.apiName, gBus[k], gIdx[k], g.pivot ? "true" : "false");
+      int origIdx = findGareIndexByCode(g.code);
+      uint32_t pax = (origIdx >= 0) ? GARES[origIdx].voyageurs : 0;
+      LHandStatus lh = (origIdx >= 0) ? GARES[origIdx].lhand : LHandStatus::INCONNU;
+      Serial.printf("  { \"%s\", \"%s\", {%d, %d}, %s, %lu, %s },\n",
+                    g.code, g.apiName, gBus[k], gIdx[k], g.pivot ? "true" : "false",
+                    (unsigned long)pax, lhandName(lh));
     }
     Serial.println("};");
     Serial.printf("const uint8_t NB_GARES = %u;\n\n", gCount);
@@ -630,7 +641,7 @@ namespace {
     Serial.println("                                           la ligne doit deja etre presente sur la LED (LINE <code> ADD d'abord). Sert a");
     Serial.println("                                           corriger une erreur ou a tagger un embranchement ou plusieurs lignes qui traversent");
     Serial.println("                                           la meme LED divergent vers des gares differentes.");
-    Serial.println("BRIGHTNESS [0-255]                      - sans argument: affiche la luminosite actuelle ; avec argument: la regle (RAM, non persiste)");
+    Serial.println("BRIGHTNESS [1-10]                       - sans argument: affiche la luminosite actuelle (%); avec argument: la regle (RAM, 1..10%)");
     Serial.println("REVIEW <code> / REVIEW OFF              - allume sur le PCB toutes les LED taguees de cette ligne (verif visuelle)");
     Serial.println("LIST [STATIONS|SEGMENTS|JSON|LIGNES|LINE <code>] - dump de verification (LIGNES = recap par ligne)");
     Serial.println("GOTO <bus> <index>                      - change la selection courante");
@@ -708,13 +719,18 @@ namespace {
     } else if (strcasecmp(cmd, "BRIGHTNESS") == 0) {
       char* arg = strtok(NULL, " ");
       if (!arg) {
-        Serial.printf("Luminosite actuelle: %u/255\n", LedDriver::getBrightness());
+        Serial.printf("Luminosite actuelle: %u%% (plage %u..%u%%)\n",
+                      (unsigned)LedDriver::getBrightnessPercent(),
+                      (unsigned)LED_BRIGHTNESS_MIN, (unsigned)LED_BRIGHTNESS_MAX);
         return;
       }
       int v = atoi(arg);
-      if (v < 0 || v > 255) { Serial.println("Usage: BRIGHTNESS <0-255>"); return; }
-      LedDriver::setBrightness((uint8_t)v);
-      Serial.printf("OK: luminosite reglee a %d/255\n", v);
+      if (v < LED_BRIGHTNESS_MIN || v > LED_BRIGHTNESS_MAX) {
+        Serial.printf("Usage: BRIGHTNESS <%u-%u>\n", (unsigned)LED_BRIGHTNESS_MIN, (unsigned)LED_BRIGHTNESS_MAX);
+        return;
+      }
+      LedDriver::setBrightnessPercent((uint8_t)v);
+      Serial.printf("OK: luminosite reglee a %d%%\n", v);
       refreshPreview();
     } else if (strcasecmp(cmd, "REVIEW") == 0) {
       char* arg = strtok(NULL, " ");
@@ -879,16 +895,11 @@ namespace {
       char* val = strtok(NULL, " ");
       if (!key || !val) { Serial.println("Usage: SET <key> <val>"); return; }
       int v = atoi(val);
-      if      (strcasecmp(key, "pollFastMs") == 0)        g_settings.pollFastMs = (uint16_t)constrain(v, 5, 5000);
-      else if (strcasecmp(key, "pollNormalMs") == 0)      g_settings.pollNormalMs = (uint16_t)constrain(v, 20, 10000);
-      else if (strcasecmp(key, "apiLimit") == 0)          g_settings.apiLimit = (uint8_t)constrain(v, 5, 30);
+      if      (strcasecmp(key, "pollFastMs") == 0)        g_settings.pollFastMs = (uint16_t)constrain(v, 60, 5000);
+      else if (strcasecmp(key, "pollNormalMs") == 0)      g_settings.pollNormalMs = (uint16_t)constrain(v, 1900, 10000);
+      else if (strcasecmp(key, "apiLimit") == 0)          g_settings.apiLimit = (uint8_t)constrain(v, 16, 24);
       else if (strcasecmp(key, "stationWindowSec") == 0)  g_settings.stationWindowSec = (uint16_t)constrain(v, 10, 300);
-      else if (strcasecmp(key, "gareLookaheadSec") == 0)  g_settings.gareLookaheadSec = (uint16_t)constrain(v, 60, 7200);
-      else if (strcasecmp(key, "gareNoTrainMode") == 0)   g_settings.gareNoTrainMode = (uint8_t)constrain(v, 0, 2);
-      else if (strcasecmp(key, "blinkBaseHalfMs") == 0)   g_settings.blinkBaseHalfMs = (uint16_t)constrain(v, 150, 2000);
-      else if (strcasecmp(key, "blinkStepPerMinMs") == 0) g_settings.blinkStepPerMinMs = (uint16_t)constrain(v, 10, 400);
       else if (strcasecmp(key, "scrollSpeedMs") == 0)     g_settings.scrollSpeedMs = (uint16_t)constrain(v, 60, 1000);
-      else if (strcasecmp(key, "travelScalePct") == 0)    g_settings.travelScalePct = (uint16_t)constrain(v, 25, 300);
       else if (strcasecmp(key, "ledBright") == 0) {
         LedDriver::setBrightnessPercent((uint8_t)constrain(v, LED_BRIGHTNESS_MIN, LED_BRIGHTNESS_MAX));
         LedDriver::showAll();

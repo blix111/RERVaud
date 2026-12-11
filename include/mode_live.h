@@ -32,7 +32,7 @@ namespace ModeLive {
   };
 
   /// Initialise le mode LIVE (réinitialise filtre et sélection, lance la bannière "VUE LIVE" puis premier rendu).
-  void begin(bool trainMode = true);
+  void begin();
 
   /// Boucle de rendu temps réel appelée à chaque frame sur Core 1 (rafraîchissement 400 ms, peinture LED 50 ms, horloge/bandeau).
   void render();

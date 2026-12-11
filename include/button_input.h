@@ -29,8 +29,7 @@ enum class ButtonId : uint8_t {
 enum class ButtonEventType : uint8_t {
   SHORT_PRESS, ///< Appui bref validé au relâchement (>= 30 ms, < seuil long)
   LONG_PRESS,  ///< Appui long détecté dès 600 ms de maintien (sur NAV2)
-  HOLD_3S,     ///< Maintien prolongé (~2.5 s) ouvrant/fermant le menu luminosité
-  HOLD_ROTATE  ///< Bascule vers/depuis `LIVE_TRAINS` (géré côté `ModeManager`)
+  HOLD_3S      ///< Maintien prolongé (~2.5 s) ouvrant/fermant le menu luminosité
 };
 
 /// Événement discret dépilé par `taskCore1Ui` et routé vers `ModeManager` / modes.

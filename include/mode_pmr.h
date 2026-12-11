@@ -12,7 +12,7 @@
 #include <Arduino.h>
 
 namespace ModePmr {
-  /// Initialise le mode PMR (vue globale, défilement `"ACCESIBILITE"` et peinture initiale des gares).
+  /// Initialise le mode PMR (vue globale, défilement `"ACCESSIBILITE"` et peinture initiale des gares).
   void begin();
 
   /// Boucle de rendu appelée sur Core 1 (applique les requêtes Web, gère le timeout de sélection et le clignotement).

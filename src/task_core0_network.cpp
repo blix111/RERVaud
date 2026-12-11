@@ -27,19 +27,6 @@
 #include <strings.h>
 
 namespace {
-  /**
-   * @brief Retourne la liste ordonnée des gares pivots (`GARES[]`) à interroger pour un filtre LIVE donné.
-   *
-   * Grâce au paramètre `show_subsequent_stops=1` de `search.ch`, interroger les terminus et grands
-   * nœuds suffit à récupérer l'itinéraire complet (horaires d'arrivée/départ + retards arrêt par arrêt)
-   * sur l'ensemble des tronçons. L'ordre privilégie d'abord les grands hubs (Lausanne, Renens, Vevey,
-   * Morges…) pour obtenir une carte quasi complète en ~3 s dès le démarrage.
-   *
-   * @param filterIdx Indice du filtre LIVE (`0`=TOUS, `1`=ALLR, `2`=ALRE, `3`=ALLS, `4..17`=R1..S52).
-   * @param out       Tableau de destination des indices de gares.
-   * @param maxOut    Capacité maximale de `out`.
-   * @return Nombre de gares copiées dans `out`.
-   */
   // Sentinelles de polling pour les 2 gares de jonction hors-PCB indispensables :
   // - POLL_LE_DAY (29)   : jonction R4 (Le Brassus <-> Le Day <-> Renens/Vevey) mappée sur VALL(1)
   // - POLL_GUMMENEN (30) : jonction S5/S52 côté Berne mappée sur HORS(28) (rend {3,0..9} bidirectionnel)
@@ -47,6 +34,7 @@ namespace {
   constexpr uint8_t POLL_GUMMENEN = 30;
   constexpr uint8_t MAX_POLL_LIST = 32;
 
+  /// Retourne le nom API `search.ch` correspondant à un identifiant de polling (gare PCB ou sentinelle).
   const char* pollStationApiName(uint8_t pollId) {
     if (pollId == POLL_LE_DAY)   return "Le Day";
     if (pollId == POLL_GUMMENEN) return "G\xC3\xBCmmenen";
@@ -54,6 +42,19 @@ namespace {
     return nullptr;
   }
 
+  /**
+   * @brief Retourne la liste ordonnée des gares pivots (`GARES[]` + sentinelles) à interroger pour un filtre LIVE donné.
+   *
+   * Grâce au paramètre `show_subsequent_stops=1` de `search.ch`, interroger les terminus et grands
+   * nœuds suffit à récupérer l'itinéraire complet (horaires d'arrivée/départ + retards arrêt par arrêt)
+   * sur l'ensemble des tronçons. L'ordre privilégie d'abord les grands hubs (Lausanne, Renens, Vevey,
+   * Morges…) pour obtenir une carte quasi complète en ~3 s dès le démarrage.
+   *
+   * @param filterIdx Indice du filtre LIVE (`0`=TOUS, `1`=ALLR, `2`=ALRE, `3`=ALLS, `4..17`=R1..S52).
+   * @param out       Tableau de destination des identifiants de gares.
+   * @param maxOut    Capacité maximale de `out`.
+   * @return Nombre de gares copiées dans `out`.
+   */
   uint8_t getPollStationsForFilter(uint8_t filterIdx, uint8_t out[], uint8_t maxOut) {
     auto copyList = [&](const uint8_t* src, uint8_t len) -> uint8_t {
       uint8_t n = (len < maxOut) ? len : maxOut;

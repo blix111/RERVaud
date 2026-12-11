@@ -38,8 +38,6 @@ namespace {
    */
   struct ActiveTrainLed {
     LedRef led;           ///< LED physique cible (gare si à quai, rail si en circulation)
-    LedRef trailLed;      ///< LED de traîne (utilisée pour différencier visuellement les RE33 en mouvement)
-    bool hasTrail;        ///< `true` si `trailLed` est valide (RE33 en circulation)
     uint8_t ligne;        ///< Indice `LigneId`
     int16_t delayMin;     ///< Retard effectif en minutes retenu pour le codage couleur
     bool cancelled;       ///< `true` si la course ou l'arrêt est supprimé (rouge clignotant)
@@ -121,201 +119,18 @@ namespace {
   }
 
   /**
-   * @brief Chaîne ordonnée des indices `GARES[]` formant une branche d'une ligne RER Vaud.
-   *
-   * Utilisée par `getPathLeds()` lorsqu'un train direct (ex. RE33 Nyon -> Morges sans arrêt à
-   * Gland/Rolle/Allaman) relie deux gares non adjacentes dans `TRONCONS[]` : on concatène alors
-   * les tronçons intermédiaires et les LEDs des gares traversées sans arrêt.
-   */
-  struct LineChain {
-    uint8_t ligne;
-    uint8_t gares[14];
-    uint8_t len;
-  };
-
-  const LineChain LINE_CHAINS[] = {
-    { (uint8_t)LigneId::R1,   {26, 27, 11, 12, 13, 14, 15, 16, 17, 18}, 10 },
-    { (uint8_t)LigneId::R2,   {26, 27, 11, 12, 13, 14, 15, 16, 17, 18}, 10 },
-    { (uint8_t)LigneId::R3,   {1, 11, 12, 13}, 4 },
-    { (uint8_t)LigneId::R4,   {0, 1, 11, 12, 13}, 5 },
-    { (uint8_t)LigneId::R7,   {3, 2, 13}, 3 },
-    { (uint8_t)LigneId::R8,   {9, 10, 11, 12, 2, 3, 21}, 7 },
-    { (uint8_t)LigneId::R9,   {9, 10, 11, 12, 2, 3, 21, 20, 19}, 9 },
-    { (uint8_t)LigneId::R13,  {27, 26, 25}, 3 },
-    { (uint8_t)LigneId::RE33, {6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18}, 13 },
-    { (uint8_t)LigneId::S5,   {25, 24, 23, 28}, 4 },
-    { (uint8_t)LigneId::S5,   {20, 19, 23, 28}, 4 },
-    { (uint8_t)LigneId::S30,  {27, 22, 21, 5}, 4 },
-    { (uint8_t)LigneId::S40,  {12, 2, 3, 4, 5}, 5 },
-    { (uint8_t)LigneId::S41,  {12, 2, 3, 4, 5}, 5 },
-    { (uint8_t)LigneId::S52,  {21, 20, 19, 23, 28}, 5 },
-    { (uint8_t)LigneId::S52,  {24, 23, 28}, 3 },
-  };
-  constexpr uint8_t NB_CHAINS = sizeof(LINE_CHAINS) / sizeof(LINE_CHAINS[0]);
-
-  /**
-   * @brief Récupère la séquence ordonnée des LEDs physiques reliant directement `gareA -> gareB`.
-   *
-   * Dans le cas général, les LEDs d'un tronçon suivent l'ordre de câblage du PCB dans `TRONCONS[]`
-   * et sont inversées si la dernière LED est plus proche de `gareA` que la première.
-   * Trois liaisons multi-bus ou à câblage non-monotone sur le PCB sont traitées explicitement :
-   * 1. `PALE(3) <-> PAYE(21)` : jonction Bus 0 idx 46, puis Bus 0 décroissant (90..78), puis Bus 2 idx 10.
-   * 2. `YVER(27) <-> RENE(11)` : traverse successivement les bus `{3, 0, 1}`.
-   * 3. `KERZ(23) <-> HORS(28)` : gare virtuelle côté Berne (`{3,249}`), LEDs physiques `{3,9} -> {3,0}`.
-   *
-   * @return Nombre de LEDs placées dans `out` (0 si `gareA` et `gareB` ne sont pas directement adjacentes).
-   */
-  uint8_t getOrderedSegmentLeds(uint8_t gareA, uint8_t gareB, LedRef out[], uint8_t maxLeds) {
-    uint8_t n = 0;
-
-    // Cas particulier 1 : PALE(3) <-> PAYE(21) :
-    // Bus 0 idx 46 (jonction juste après PALE), puis Bus 0 idx 90..78 (décroissant), puis Bus 2 idx 10 (avant PAYE)
-    if ((gareA == 3 && gareB == 21) || (gareA == 21 && gareB == 3)) {
-      // 1) Jonction Bus 0 idx 46 juste après PALE
-      for (uint8_t t = 0; t < NB_TRONCONS && n < maxLeds; t++) {
-        if (TRONCONS[t].led.bus != 0 || TRONCONS[t].led.index != 46) continue;
-        for (uint8_t l = 0; l < TRONCONS[t].nbLignes; l++) {
-          uint8_t a = TRONCONS[t].lignes[l].idxGareAmont;
-          uint8_t v = TRONCONS[t].lignes[l].idxGareAval;
-          if ((a == 3 && v == 21) || (a == 21 && v == 3)) {
-            out[n++] = TRONCONS[t].led;
-            break;
-          }
-        }
-      }
-      // 2) Bus 0 en ordre décroissant (90 -> 78)
-      for (int t = (int)NB_TRONCONS - 1; t >= 0 && n < maxLeds; t--) {
-        if (TRONCONS[t].led.bus != 0 || TRONCONS[t].led.index == 46) continue;
-        for (uint8_t l = 0; l < TRONCONS[t].nbLignes; l++) {
-          uint8_t a = TRONCONS[t].lignes[l].idxGareAmont;
-          uint8_t v = TRONCONS[t].lignes[l].idxGareAval;
-          if ((a == 3 && v == 21) || (a == 21 && v == 3)) {
-            out[n++] = TRONCONS[t].led;
-            break;
-          }
-        }
-      }
-      // 3) Bus 2 (index 10, juste avant PAYE)
-      for (uint8_t t = 0; t < NB_TRONCONS && n < maxLeds; t++) {
-        if (TRONCONS[t].led.bus != 2) continue;
-        for (uint8_t l = 0; l < TRONCONS[t].nbLignes; l++) {
-          uint8_t a = TRONCONS[t].lignes[l].idxGareAmont;
-          uint8_t v = TRONCONS[t].lignes[l].idxGareAval;
-          if ((a == 3 && v == 21) || (a == 21 && v == 3)) {
-            out[n++] = TRONCONS[t].led;
-            break;
-          }
-        }
-      }
-      if (gareA == 21) {
-        for (uint8_t i = 0; i < n / 2; i++) {
-          LedRef tmp = out[i]; out[i] = out[n - 1 - i]; out[n - 1 - i] = tmp;
-        }
-      }
-      return n;
-    }
-
-    // Cas particulier 2 : YVER(27) <-> RENE(11) s'étend sur Bus 3 (40..52), Bus 0 (22..30), Bus 1 (18)
-    if ((gareA == 27 && gareB == 11) || (gareA == 11 && gareB == 27)) {
-      const uint8_t busOrder[3] = {3, 0, 1};
-      for (uint8_t b = 0; b < 3; b++) {
-        for (uint8_t t = 0; t < NB_TRONCONS && n < maxLeds; t++) {
-          if (TRONCONS[t].led.bus != busOrder[b]) continue;
-          for (uint8_t l = 0; l < TRONCONS[t].nbLignes; l++) {
-            uint8_t a = TRONCONS[t].lignes[l].idxGareAmont;
-            uint8_t v = TRONCONS[t].lignes[l].idxGareAval;
-            if ((a == 27 && v == 11) || (a == 11 && v == 27)) {
-              out[n++] = TRONCONS[t].led;
-              break;
-            }
-          }
-        }
-      }
-      if (gareA == 11) {
-        for (uint8_t i = 0; i < n / 2; i++) {
-          LedRef tmp = out[i]; out[i] = out[n - 1 - i]; out[n - 1 - i] = tmp;
-        }
-      }
-      return n;
-    }
-
-    // Cas particulier 3 : KERZ(23) ({3,10}) <-> HORS(28) ({3,249} virtuel côté Berne) :
-    // LEDs physiques {3,9} (juste après Kerzers) -> {3,0} (bord PCB vers Berne)
-    if ((gareA == 23 && gareB == 28) || (gareA == 28 && gareB == 23)) {
-      for (uint8_t t = 0; t < NB_TRONCONS && n < maxLeds; t++) {
-        for (uint8_t l = 0; l < TRONCONS[t].nbLignes; l++) {
-          uint8_t a = TRONCONS[t].lignes[l].idxGareAmont;
-          uint8_t v = TRONCONS[t].lignes[l].idxGareAval;
-          if ((a == 23 && v == 28) || (a == 28 && v == 23)) {
-            out[n++] = TRONCONS[t].led;
-            break;
-          }
-        }
-      }
-      // Dans TRONCONS[], les index sont 0..9 : 0 est côté HORS/Berne, 9 est juste après KERZ(10)
-      if (gareA == 23) {
-        for (uint8_t i = 0; i < n / 2; i++) {
-          LedRef tmp = out[i]; out[i] = out[n - 1 - i]; out[n - 1 - i] = tmp;
-        }
-      }
-      return n;
-    }
-
-    // Cas général : collecte des LEDs appartenant au couple (gareA, gareB) dans TRONCONS[]
-    for (uint8_t t = 0; t < NB_TRONCONS && n < maxLeds; t++) {
-      for (uint8_t l = 0; l < TRONCONS[t].nbLignes; l++) {
-        uint8_t a = TRONCONS[t].lignes[l].idxGareAmont;
-        uint8_t v = TRONCONS[t].lignes[l].idxGareAval;
-        if ((a == gareA && v == gareB) || (a == gareB && v == gareA)) {
-          out[n++] = TRONCONS[t].led;
-          break;
-        }
-      }
-    }
-    if (n <= 1) return n;
-
-    // Heuristique d'orientation du segment selon la proximité de `out[0]` et `out[n-1]` avec `ledA`/`ledB`
-    bool reverse = false;
-    LedRef ledA = GARES[gareA].led;
-    LedRef ledB = GARES[gareB].led;
-    if (out[0].bus == ledA.bus && out[n - 1].bus == ledA.bus) {
-      int d0 = abs((int)out[0].index - (int)ledA.index);
-      int d1 = abs((int)out[n - 1].index - (int)ledA.index);
-      if (d0 > d1) reverse = true;
-    } else if (out[0].bus == ledB.bus && out[n - 1].bus == ledB.bus) {
-      int d0 = abs((int)out[0].index - (int)ledB.index);
-      int d1 = abs((int)out[n - 1].index - (int)ledB.index);
-      if (d0 < d1) reverse = true; // out[0] plus proche de l'arrivée B que out[n-1] -> inverser
-    } else if (out[n - 1].bus == ledA.bus && abs((int)out[n - 1].index - (int)ledA.index) <= 4) {
-      reverse = true;
-    } else if (out[0].bus == ledB.bus && abs((int)out[0].index - (int)ledB.index) <= 4) {
-      reverse = true;
-    } else if (gareA == 13 && gareB == 2) {
-      // Orientation spécifique Vevey(13) -> Puidoux(2) à cheval sur deux bus
-      reverse = true;
-    }
-
-    if (reverse) {
-      for (uint8_t i = 0; i < n / 2; i++) {
-        LedRef tmp = out[i]; out[i] = out[n - 1 - i]; out[n - 1 - i] = tmp;
-      }
-    }
-    return n;
-  }
-
-  /**
    * @brief Construit le chemin complet de LEDs entre `gareA` et `gareB` pour une ligne donnée.
    *
-   * Essaie d'abord une liaison directe (`getOrderedSegmentLeds`). Si les deux gares ne sont pas
-   * adjacentes (train direct sautant une ou plusieurs gares du PCB, ex. RE33 Nyon -> Morges),
-   * recherche la chaîne correspondante dans `LINE_CHAINS[]` et concatène les sous-segments ainsi
-   * que les LEDs des gares intermédiaires traversées sans arrêt.
+   * Essaie d'abord une liaison directe (`getOrderedSegmentLeds` de `stations.cpp`). Si les deux
+   * gares ne sont pas adjacentes (train direct sautant une ou plusieurs gares du PCB, ex. RE33
+   * Nyon -> Morges), recherche la chaîne correspondante dans `LINE_CHAINS[]` et concatène les
+   * sous-segments ainsi que les LEDs des gares intermédiaires traversées sans arrêt.
    */
   uint8_t getPathLeds(uint8_t ligne, uint8_t gareA, uint8_t gareB, LedRef out[], uint8_t maxLeds) {
     uint8_t n = getOrderedSegmentLeds(gareA, gareB, out, maxLeds);
     if (n > 0) return n;
 
-    for (uint8_t c = 0; c < NB_CHAINS; c++) {
+    for (uint8_t c = 0; c < NB_LINE_CHAINS; c++) {
       const LineChain& ch = LINE_CHAINS[c];
       if (ch.ligne != ligne) continue;
       int posA = -1, posB = -1;
@@ -351,8 +166,7 @@ namespace {
    * le plus défavorable (`delayMin` maximal).
    */
   void addActiveTrainLed(LedRef led, uint8_t ligne, int16_t delayMin, bool cancelled, bool hasRealtime,
-                         uint8_t gareAmont, uint8_t gareAval, const char* destination,
-                         bool hasTrail = false, LedRef trailLed = {0, 0}) {
+                         uint8_t gareAmont, uint8_t gareAval, const char* destination) {
     if (!matchesFilter(ligne)) return;
     for (uint8_t i = 0; i < g_nbTrainLeds; i++) {
       if (g_trainLeds[i].led.bus == led.bus &&
@@ -361,18 +175,12 @@ namespace {
         if (delayMin > g_trainLeds[i].delayMin) g_trainLeds[i].delayMin = delayMin;
         if (cancelled) g_trainLeds[i].cancelled = true;
         if (hasRealtime) g_trainLeds[i].hasRealtime = true;
-        if (hasTrail && !g_trainLeds[i].hasTrail) {
-          g_trainLeds[i].hasTrail = true;
-          g_trainLeds[i].trailLed = trailLed;
-        }
         return;
       }
     }
     if (g_nbTrainLeds < MAX_ACTIVE_TRAIN_LEDS) {
       ActiveTrainLed& dst = g_trainLeds[g_nbTrainLeds++];
       dst.led = led;
-      dst.trailLed = trailLed;
-      dst.hasTrail = hasTrail;
       dst.ligne = ligne;
       dst.delayMin = delayMin;
       dst.cancelled = cancelled;
@@ -685,8 +493,7 @@ namespace ModeLive {
    * Réinitialise le filtre sur `TOUS` (0), informe Core 0 via `g_liveFilterIdx`,
    * affiche la bannière d'entrée `"VUE LIVE"` puis déclenche un premier calcul et rendu LED.
    */
-  void begin(bool trainMode) {
-    (void)trainMode;
+  void begin() {
     lastRefresh = 0;
     lastClockMin = 0xFFFFFFFF;
     g_selectedTrainIdx = -1;

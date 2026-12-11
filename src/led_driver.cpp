@@ -16,7 +16,7 @@
 //     (MSB-first, bit 23 -> bit 0).
 //   - Durée d'envoi d'un bus complet (250 LEDs × 24 bits × 1.2 µs) ≈ 7.2 ms.
 //
-// Clé NVS : namespace "trainboard", clé "bright" (uint8_t, 0..100 %).
+// Clé NVS : namespace "trainboard", clé "bright" (uint8_t, 1..10 %).
 // =============================================================================
 
 #include "led_driver.h"
@@ -37,8 +37,8 @@ namespace {
   // 250 LEDs × 24 bits = 6 000 symboles `rmt_data_t` (4 octets/symbole = 24 Ko).
   rmt_data_t rmtBuf[MAX_LEDS_PER_BUS * 24];
 
-  // Luminosité globale en pourcentage (0..100 %).
-  // Valeur par défaut réduite (`LED_BRIGHTNESS = 15`) pour le confort visuel et l'USB.
+  // Luminosité globale en pourcentage (strictement bornée de 1 à 10 %).
+  // Valeur par défaut réduite (`LED_BRIGHTNESS = 5`) pour le confort visuel et le budget USB 5 V.
   uint8_t g_brightness = LED_BRIGHTNESS;
 
   /// Applique la luminosité globale `g_brightness` (%) à une composante RGB.
@@ -147,7 +147,7 @@ namespace LedDriver {
     g_brightness = percent;
   }
 
-  /// Retourne la luminosité globale courante en pourcentage (0..100).
+  /// Retourne la luminosité globale courante en pourcentage (1..10).
   uint8_t getBrightnessPercent() {
     return g_brightness;
   }

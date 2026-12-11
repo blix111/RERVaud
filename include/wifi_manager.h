@@ -20,11 +20,9 @@ namespace WifiManager {
    */
   enum class State {
     IDLE,          ///< Non initialisé
-    SCANNING,      ///< Scan Wi-Fi en cours (réservé)
     CONNECTING,    ///< Tentative de connexion STA au réseau sauvegardé en NVS
     CONNECTED,     ///< Connecté au Wi-Fi STA (mDNS actif + accès Internet pour NTP et search.ch)
-    PORTAL_ACTIVE, ///< Mode point d'accès autonome (`TrainBoard-Setup`) avec retentative périodique STA
-    FAILED         ///< Échec de connexion (réservé)
+    PORTAL_ACTIVE  ///< Mode point d'accès autonome (`TrainBoard-Setup`) avec retentative périodique STA
   };
 
   /// Charge les identifiants NVS, démarre l'AP permanent + DNS + serveur Web, puis lance la connexion STA si un SSID existe.

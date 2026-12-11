@@ -12,7 +12,7 @@
 #include <Arduino.h>
 
 namespace ModePax {
-  /// Initialise le mode PAX (vue globale, défilement `"INFLUENCE"` et peinture initiale des gares).
+  /// Initialise le mode PAX (vue globale, défilement `"AFFLUENCE"` et peinture initiale des gares).
   void begin();
 
   /// Boucle de rendu appelée sur Core 1 (applique les requêtes Web, gère le timeout de sélection et le clignotement).

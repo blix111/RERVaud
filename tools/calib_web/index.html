@@ -393,10 +393,10 @@
       </div>
 
       <div class="sim-legend">
-        <span><span class="sim-dot" style="background:#00e600"></span>À l'heure (+0 min)</span>
-        <span><span class="sim-dot" style="background:#ffb400"></span>Retard +1..2 min</span>
-        <span><span class="sim-dot" style="background:#ff4100"></span>Retard +3..4 min</span>
-        <span><span class="sim-dot" style="background:#ff0000"></span>Retard ≥ +5 min</span>
+        <span><span class="sim-dot" style="background:#00e600"></span>0–2 min (à l'heure)</span>
+        <span><span class="sim-dot" style="background:#ff4100"></span>3–5 min (retard modéré)</span>
+        <span><span class="sim-dot" style="background:#ff0000"></span>&gt; 5 min / Supprimé (clign.)</span>
+        <span><span class="sim-dot" style="background:#0066ff"></span>Sans donnée temps réel</span>
         <span><span class="sim-dot" style="background:#334155;border:1px solid #94a3b8"></span>Gare (THT)</span>
         <span><span class="sim-dot" style="background:#1e293b"></span>LED rail éteinte (survolez pour voir Bus/Index, cliquez pour allumer sur le PCB)</span>
       </div>
@@ -595,23 +595,23 @@
         <div class="setting-row">
           <div>
             <label>Intervalle de Polling Initial (ms)</label>
-            <small>Délai entre deux gares lors du premier balayage au démarrage (`pollFastMs`)</small>
+            <small>Délai entre deux gares lors du premier balayage au démarrage (`pollFastMs`, min 60 ms)</small>
           </div>
-          <input type="number" id="cfg_pollFastMs" value="20" min="5" max="2000" style="width:95px">
+          <input type="number" id="cfg_pollFastMs" value="60" min="60" max="5000" style="width:95px">
         </div>
         <div class="setting-row">
           <div>
             <label>Intervalle de Polling Régime Établi (ms)</label>
-            <small>Délai entre deux requêtes API en continu (`pollNormalMs`)</small>
+            <small>Délai entre deux requêtes API en continu (`pollNormalMs`, min 1900 ms)</small>
           </div>
-          <input type="number" id="cfg_pollNormalMs" value="100" min="20" max="5000" style="width:95px">
+          <input type="number" id="cfg_pollNormalMs" value="1900" min="1900" max="10000" style="width:95px">
         </div>
         <div class="setting-row">
           <div>
             <label>Nombre de départs demandés par gare (`limit`)</label>
-            <small>20 recommandé pour ne rater aucun RER dans les grands nœuds (Lausanne, Renens)</small>
+            <small>16 à 24 (20 recommandé pour couvrir les grands nœuds Lausanne, Renens)</small>
           </div>
-          <input type="number" id="cfg_apiLimit" value="20" min="5" max="30" style="width:95px">
+          <input type="number" id="cfg_apiLimit" value="20" min="16" max="24" style="width:95px">
         </div>
         <div class="setting-row">
           <div>
@@ -620,25 +620,18 @@
           </div>
           <input type="number" id="cfg_stationWindowSec" value="35" min="10" max="180" style="width:95px">
         </div>
-        <div class="setting-row">
-          <div>
-            <label>Échelle des temps de parcours entre gares (%)</label>
-            <small>100 % = horaires CFF réels ; réduire/augmenter pour accélérer ou ralentir l'interpolation</small>
-          </div>
-          <input type="number" id="cfg_travelScalePct" value="100" min="25" max="300" style="width:95px">
-        </div>
       </div>
 
       <div class="card">
-        <h2>Luminosité, Clignotements de Retard & Afficheur 14 Segments</h2>
+        <h2>Luminosité & Afficheur 14 Segments</h2>
         <div class="setting-row">
           <div>
-            <label>Luminosité Globale des LEDs (%)</label>
-            <small>Appliquée immédiatement aux 4 bus WS2812B</small>
+            <label>Luminosité Globale des LEDs (1–10 %)</label>
+            <small>Appliquée immédiatement aux 4 bus WS2812B (plafond sécurité USB 5 V)</small>
           </div>
           <div style="display:flex;align-items:center;gap:8px">
-            <input type="range" id="cfg_ledBright" min="1" max="100" value="15" oninput="document.getElementById('lbl_ledBright').textContent=this.value+'%';sendCmd('SET ledBright '+this.value)">
-            <span id="lbl_ledBright" style="min-width:38px">15%</span>
+            <input type="range" id="cfg_ledBright" min="1" max="10" value="5" oninput="document.getElementById('lbl_ledBright').textContent=this.value+'%';sendCmd('SET ledBright '+this.value)">
+            <span id="lbl_ledBright" style="min-width:38px">5%</span>
           </div>
         </div>
         <div class="setting-row">
@@ -653,22 +646,8 @@
         </div>
         <div class="setting-row">
           <div>
-            <label>Demi-période de base du clignotement retard (ms)</label>
-            <small>Plus la valeur est basse, plus le clignotement de base est rapide (`blinkBaseHalfMs`)</small>
-          </div>
-          <input type="number" id="cfg_blinkBaseHalfMs" value="660" min="150" max="1500" style="width:95px">
-        </div>
-        <div class="setting-row">
-          <div>
-            <label>Accélération du clignotement par minute de retard (ms)</label>
-            <small>Réduction de la demi-période pour chaque minute de retard (`blinkStepPerMinMs`)</small>
-          </div>
-          <input type="number" id="cfg_blinkStepPerMinMs" value="108" min="20" max="300" style="width:95px">
-        </div>
-        <div class="setting-row">
-          <div>
             <label>Vitesse de défilement du texte 14 segments (ms / lettre)</label>
-            <small>Utilisé pour INFLUENCE, ACCESIBILITE, VUE LIVE, MODE LIGNE et le retard du train sélectionné</small>
+            <small>Utilisé pour AFFLUENCE, ACCESSIBILITE, VUE LIVE, MODE LIGNE et le retard du train sélectionné</small>
           </div>
           <input type="number" id="cfg_scrollSpeedMs" value="220" min="80" max="600" style="width:95px">
         </div>
@@ -1122,9 +1101,7 @@ const RE33_TRAVEL_SEC = {
 
 function getTravelSec(codeA, codeB, ligne) {
   const key = [codeA, codeB].sort().join("-");
-  const scale = parseInt(document.getElementById("cfg_travelScalePct").value) || 100;
-  const base = (ligne === "RE33" && RE33_TRAVEL_SEC[key]) ? RE33_TRAVEL_SEC[key] : (REAL_TRAVEL_SEC[key] || 480);
-  return Math.round((base * scale) / 100);
+  return (ligne === "RE33" && RE33_TRAVEL_SEC[key]) ? RE33_TRAVEL_SEC[key] : (REAL_TRAVEL_SEC[key] || 480);
 }
 
 function getOrderedSegmentLedsJs(codeA, codeB) {
@@ -2251,7 +2228,7 @@ async function untagSelectedLed() {
 // 6. ONGLET 4 : SETTINGS API, RETARDS & LUMINOSITÉ
 // =============================================================================
 function populateSettingsForm(s) {
-  const keys = ["pollFastMs","pollNormalMs","apiLimit","stationWindowSec","travelScalePct","blinkBaseHalfMs","blinkStepPerMinMs","scrollSpeedMs"];
+  const keys = ["pollFastMs","pollNormalMs","apiLimit","stationWindowSec","scrollSpeedMs"];
   keys.forEach(k => {
     if (s[k] !== undefined && document.getElementById("cfg_" + k)) {
       document.getElementById("cfg_" + k).value = s[k];
@@ -2268,7 +2245,7 @@ function populateSettingsForm(s) {
 }
 
 async function applyAndSaveAllSettings() {
-  const keys = ["pollFastMs","pollNormalMs","apiLimit","stationWindowSec","travelScalePct","blinkBaseHalfMs","blinkStepPerMinMs","scrollSpeedMs","ledBright","dispBright"];
+  const keys = ["pollFastMs","pollNormalMs","apiLimit","stationWindowSec","scrollSpeedMs","ledBright","dispBright"];
   for (const k of keys) {
     const el = document.getElementById("cfg_" + k);
     if (el) await sendCmd(`SET ${k} ${el.value}`);
@@ -2280,9 +2257,8 @@ async function applyAndSaveAllSettings() {
 async function resetAllSettings() {
   await sendCmd("RESETSETTINGS");
   populateSettingsForm({
-    pollFastMs:20, pollNormalMs:100, apiLimit:20, stationWindowSec:35,
-    travelScalePct:100, blinkBaseHalfMs:660, blinkStepPerMinMs:108, scrollSpeedMs:220,
-    ledBright:15, dispBright:4
+    pollFastMs:60, pollNormalMs:1900, apiLimit:20, stationWindowSec:35,
+    scrollSpeedMs:220, ledBright:5, dispBright:4
   });
 }
 

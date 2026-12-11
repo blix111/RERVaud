@@ -105,9 +105,8 @@ namespace {
   }
 
   // --- État interne de la machine à états des boutons poussoirs ---
-  uint32_t bothDownSince = 0;        // Horodatage début de maintien (combo / clic encodeur)
+  uint32_t bothDownSince = 0;        // Horodatage début de maintien (clic encodeur / combo)
   bool hold3sTriggered = false;      // Empêche de réémettre `HOLD_3S` tant que maintenu
-  bool holdRotateTriggered = false;  // Verrou dédié aux combinaisons maintien+rotation
   uint32_t lockoutUntil = 0;         // Fenêtre de grâce post-HOLD_3S anti-faux-clic
 
   bool encWasDown = false;           // État précédent du poussoir encodeur
@@ -154,19 +153,9 @@ namespace {
     bool encDown = (digitalRead(PIN_ENCODER_BTN) == LOW);
     bool navDown = (digitalRead(PIN_BTN_NAV2) == LOW);
 
-    // Réarme les drapeaux de combinaison dès que le/les boutons sont relâchés.
+    // Réarme le drapeau de combinaison dès que NAV2 est relâché.
     if (!navDown) {
       navRotateConsumed = false;
-    }
-    if (!encDown && !navDown) {
-      holdRotateTriggered = false;
-    }
-
-    if (holdRotateTriggered) {
-      bothDownSince = 0;
-      encWasDown = false;
-      navWasDown = false;
-      return;
     }
 
     // Verrou temporaire post-déclenchement (800 ms après `HOLD_3S`) pour que
@@ -178,9 +167,8 @@ namespace {
     }
 
     // 1. Détection maintien prolongé pour Menu caché Luminosité (2.5 s) :
-    //    Déclenché soit par les 2 boutons enfoncés, soit par le clic encodeur maintenu.
-    bool comboPressed = (encDown && navDown) || encDown;
-    if (comboPressed) {
+    //    Déclenché par le maintien du clic encodeur (seul ou accompagné de NAV2).
+    if (encDown) {
       if (bothDownSince == 0) {
         bothDownSince = now;
         hold3sTriggered = false;

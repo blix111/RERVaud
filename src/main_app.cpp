@@ -9,14 +9,15 @@
 //   Core 0 (Réseau & Web) :
 //     - `taskCore0Network` (pile 16 Ko, prio 1) : Wi-Fi, SNTP, polling HTTP
 //       de l'API `search.ch`, fusion et purge des courses temps réel.
-//     - `taskCore0Web`     (pile  6 Ko, prio 1) : serveur HTTP/Studio, API
+//     - `taskCore0Web`     (pile 10 Ko, prio 1) : serveur HTTP/Studio, API
 //       locale et portail captif Wi-Fi (cadencé toutes les 5 ms).
 //
 //   Core 1 (Interface physique temps réel & USB Studio) :
-//     - `taskCore1Ui`      (pile  8 Ko, prio 1) : boutons/encodeur à 200 Hz,
+//     - `taskCore1Ui`      (pile  8 Ko, prio 1) : passerelle USB WebSerial
+//       (`CalibTool::pollBackground()`), boutons/encodeur à 200 Hz,
 //       machine à états des modes, rendu LEDs RMT et afficheur I2C à 50 Hz.
-//     - `loop()` Arduino   (tâche `loopTask` sur Core 1) : écoute non bloquante
-//       du protocole USB WebSerial (`CalibTool::pollBackground()`).
+//     - `loop()` Arduino   : veille passive (toute la logique I/O réside dans
+//       `taskCore1Ui` pour éviter toute contention sur RMT et I2C).
 // =============================================================================
 
 #include <Arduino.h>
@@ -27,6 +28,7 @@
 #include "led_driver.h"
 #include "display_driver.h"
 #include "calib_tool.h"
+#include "mode_explore.h"
 #include "wifi_manager.h"
 
 // Déclarations anticipées des deux tâches principales définies dans leurs modules respectifs.
@@ -68,6 +70,7 @@ void setup() {
   // 2. Les pilotes matériels (LEDs RMT, afficheur I2C, encodeur/boutons) s'initialisent.
   // 3. `ModeManager` démarre en mode LIVE et `CalibTool` active l'écouteur USB de fond.
   SharedState::begin();
+  ModeExplore::initPrefs();
   LedDriver::begin();
   DisplayDriver::begin();
   ButtonInput::begin();

@@ -15,7 +15,7 @@
 //   1. Mode exclusif (`run()`) : lancé depuis `setup()` si `PIN_BTN_NAV2` est
 //      maintenu au démarrage. Contourne entièrement les tâches FreeRTOS/Wi-Fi.
 //   2. Mode arrière-plan (`beginBackground()` + `pollBackground()`) : tourne
-//      dans `loop()` (Core 1) en parallèle de l'application normale pour se
+//      dans `taskCore1Ui` (Core 1) en parallèle de l'application normale pour se
 //      connecter au Studio USB à tout moment sans redémarrer la carte.
 // =============================================================================
 
@@ -36,7 +36,7 @@ namespace CalibTool {
   void beginBackground();
 
   /// Lit et exécute les commandes USB WebSerial éventuellement reçues, sans bloquer
-  /// (appelé périodiquement dans `loop()` sur Core 1).
+  /// (appelé périodiquement dans `taskCore1Ui` sur Core 1).
   void pollBackground();
 }
 
